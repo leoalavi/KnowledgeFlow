@@ -14,6 +14,7 @@ Settings are environment variables with the prefix `KF_`, defined in [config.py]
 | `KF_MAX_DOCUMENT_BYTES` | 25 MiB | |
 | `KF_MAX_PAGES` | 2000 | |
 | `KF_MAX_EXTRACTED_CHARS` | 10,000,000 | |
+| `KF_MAX_CHUNKS` | 50,000 | Limits the result size when chunks are very small |
 | `KF_UPLOAD_URL_TTL_SECONDS` | 900 | |
 | `KF_RESULT_URL_TTL_SECONDS` | 300 | |
 | `KF_PROCESSING_DEADLINE_SECONDS` | 120 | Must be less than the lease |

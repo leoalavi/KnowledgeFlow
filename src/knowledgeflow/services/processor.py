@@ -113,7 +113,8 @@ class DocumentProcessor:
             max_chars=self._settings.max_extracted_chars,
             deadline_seconds=self._settings.processing_deadline_seconds,
         )
-        return build_result(job, data, extract(data, job.content_type, limits))
+        extracted = extract(data, job.content_type, limits)
+        return build_result(job, data, extracted, max_chunks=self._settings.max_chunks)
 
     def _handle_unclaimed(self, client_id: str, job_id: UUID) -> Outcome:
         job = self._repository.get(client_id, job_id)

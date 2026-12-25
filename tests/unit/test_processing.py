@@ -9,12 +9,23 @@ from pydantic import ValidationError
 
 from knowledgeflow.domain.errors import DocumentError, FailureCode
 from knowledgeflow.domain.models import ChunkingOptions, ContentType, Job, JobStatus, utc_now
-from knowledgeflow.processing.chunking import chunk_spans
-from knowledgeflow.processing.extraction import ExtractionLimits, extract
-from knowledgeflow.processing.result import build_result
+from knowledgeflow.processing import chunking
+from knowledgeflow.processing import result as results
+from knowledgeflow.processing.extraction import ExtractedDocument, ExtractionLimits, extract
 from knowledgeflow.processing.text import normalise
 from scripts.export_contracts import CONTRACTS, contracts, render
 from tests.documents import encrypted_pdf, pdf
+
+
+def chunk_spans(text: str, options: ChunkingOptions) -> list[chunking.Span]:
+    return list(chunking.chunk_spans(text, options))
+
+
+def build_result(
+    job: Job, data: bytes, document: ExtractedDocument, max_chunks: int = 1_000
+) -> results.ProcessingResult:
+    return results.build_result(job, data, document, max_chunks=max_chunks)
+
 
 LIMITS = ExtractionLimits(max_pages=10, max_chars=10_000, deadline_seconds=60)
 
@@ -193,6 +204,16 @@ class TestResult:
         )
         assert result.pages == []
         assert result.chunks[0].page_start is None
+
+    def test_number_of_chunks_is_limited(self) -> None:
+        data = b"word " * 200
+        document = extract(data, ContentType.TEXT, LIMITS)
+        job = self._job(ContentType.TEXT, max_chars=100, overlap_chars=50)
+        count = len(build_result(job, data, document).chunks)
+        assert len(build_result(job, data, document, max_chunks=count).chunks) == count
+        with pytest.raises(DocumentError) as caught:
+            build_result(job, data, document, max_chunks=count - 1)
+        assert caught.value.code == FailureCode.LIMIT_EXCEEDED
 
     def test_chunks_are_deterministic(self) -> None:
         data = pdf("Stable content " * 5)

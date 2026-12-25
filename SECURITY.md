@@ -14,7 +14,7 @@ Please report vulnerabilities privately to the repository owner, not in a public
 | The upload check is bypassed | The worker checks the size again before downloading | Tested |
 | File is not what it claims | Content is inspected. Declared types are not trusted. | Tested |
 | Malformed or encrypted PDF | Reported as a permanent failure with a safe message | Tested |
-| Resource exhaustion by a document | Limits on bytes, pages, extracted characters and time | Tested, see gaps |
+| Resource exhaustion by a document | Limits on bytes, pages, extracted characters, chunks and time | Tested, see gaps |
 | Source replaced after submission | The first claimed S3 version is used for every attempt | Tested |
 | Replayed or duplicate events | Conditional transitions make them harmless | Tested |
 | Path tricks in filenames | Filenames are never used in object keys | Tested |
@@ -26,7 +26,7 @@ Please report vulnerabilities privately to the repository owner, not in a public
 
 ## Known gaps
 
-- **PDF parsing runs inside the worker process.** The time limit is checked between pages, so one hostile page can occupy a worker until its lease expires, or use a lot of memory. Phase 2 should isolate parsing in a subprocess with hard limits.
+- **PDF parsing runs inside the worker process.** The time limit is checked between pages, so one hostile page can block a worker indefinitely or use a lot of memory. An expired lease does not stop it, and other workers will receive the same document until its deliveries run out. On Lambda, the function timeout would end it. Phase 2 should isolate parsing in a subprocess with hard limits.
 - **API keys do not expire and cannot be rotated without a restart.** This is acceptable locally, but not as the final service-to-service design.
 - **A presigned link works for anyone who has it** until it expires. Links must be treated as secrets.
 - **Deletion does not reach copies** that a consumer has already downloaded or embedded.

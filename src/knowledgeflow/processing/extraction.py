@@ -38,8 +38,8 @@ class ExtractedDocument:
 class _Budget:
     """Tracks time and output size, checked between units of work.
 
-    This is cooperative: it cannot interrupt a single pathological page. The hard limit is the
-    Lambda timeout, or the lease expiring locally.
+    This is cooperative: it cannot interrupt a single pathological page. An expired lease lets
+    another worker take over, but does not stop this one. See the known gaps in SECURITY.md.
     """
 
     def __init__(self, limits: ExtractionLimits, clock: Callable[[], float]) -> None:

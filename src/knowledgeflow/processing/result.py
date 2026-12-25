@@ -11,6 +11,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from knowledgeflow import __version__
+from knowledgeflow.domain.errors import DocumentError, FailureCode
 from knowledgeflow.domain.models import ChunkingOptions, ContentType, Job, Timestamp, utc_now
 from knowledgeflow.processing.chunking import chunk_spans
 from knowledgeflow.processing.extraction import ExtractedDocument
@@ -68,7 +69,9 @@ class ProcessingResult(_Model):
     processing: ProcessingInfo
 
 
-def build_result(job: Job, data: bytes, extracted: ExtractedDocument) -> ProcessingResult:
+def build_result(
+    job: Job, data: bytes, extracted: ExtractedDocument, *, max_chunks: int
+) -> ProcessingResult:
     parts: list[str] = []
     pages: list[PageSpan] = []
     offset = 0
@@ -85,6 +88,10 @@ def build_result(job: Job, data: bytes, extracted: ExtractedDocument) -> Process
     chunks: list[Chunk] = []
     first = 0  # Chunks advance monotonically, so earlier pages never need another look.
     for index, span in enumerate(chunk_spans(text, job.chunking)):
+        if index >= max_chunks:  # Small chunks with a large overlap multiply the output size.
+            raise DocumentError(
+                FailureCode.LIMIT_EXCEEDED, "Too many chunks. Use a larger chunk size."
+            )
         while first < len(pages) and pages[first].char_end <= span.start:
             first += 1
         last = first

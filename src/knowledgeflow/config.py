@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     max_document_bytes: int = Field(default=25 * 1024 * 1024, gt=0)
     max_pages: int = Field(default=2_000, gt=0)
     max_extracted_chars: int = Field(default=10_000_000, gt=0)
+    max_chunks: int = Field(default=50_000, gt=0)
     upload_url_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     result_url_ttl_seconds: int = Field(default=300, ge=30, le=3600)
 

@@ -103,7 +103,7 @@ Three durations must stay in this order, and the settings refuse to load otherwi
 
 `processing deadline (120 s) < lease (180 s) < visibility timeout (240 s)`
 
-The deadline is checked between pages, so a single extremely slow page can exceed it. The lease and fencing token keep that case correct, though not fast.
+The deadline is checked between pages, so a single extremely slow page can exceed it. The lease and fencing token keep the result correct, but they do not stop the stuck worker.
 
 **Consistency.** The API reads jobs with strong consistency. S3 events usually arrive in seconds but may take a minute or longer. A result object can exist briefly before the job says `COMPLETED`, but never the other way round.
 

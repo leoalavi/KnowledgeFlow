@@ -1,6 +1,7 @@
 """Boundary-aware chunking that preserves exact character offsets."""
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from knowledgeflow.domain.models import ChunkingOptions
@@ -20,25 +21,24 @@ class Span:
     end: int
 
 
-def chunk_spans(text: str, options: ChunkingOptions) -> list[Span]:
-    """Split ``text`` into spans of at most ``max_chars``, overlapping by about ``overlap_chars``.
+def chunk_spans(text: str, options: ChunkingOptions) -> Iterator[Span]:
+    """Lazily split ``text`` into spans of at most ``max_chars``, with overlaps.
 
     Spans never start or end with whitespace, together cover every non-whitespace character,
     and strictly advance, so the loop always terminates.
     """
-    spans: list[Span] = []
     start = _skip_space(text, 0)
     while start < len(text):
         limit = start + options.max_chars
         end = len(text) if limit >= len(text) else _find_end(text, start, limit, options)
         while text[end - 1].isspace():
             end -= 1
-        spans.append(Span(start, end))
+        span = Span(start, end)
+        yield span
         following = _skip_space(text, end)
         if following >= len(text):
             break
-        start = _overlap_start(text, spans[-1], following, options.overlap_chars)
-    return spans
+        start = _overlap_start(text, span, following, options.overlap_chars)
 
 
 def _find_end(text: str, start: int, limit: int, options: ChunkingOptions) -> int:

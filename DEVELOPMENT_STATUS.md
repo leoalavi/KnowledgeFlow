@@ -36,7 +36,7 @@ Run on 25 December 2026, macOS on Apple silicon, Python 3.14.7, OrbStack with Do
 | --- | --- |
 | `make lint` | passed |
 | `make types` (strict) | passed, 32 files |
-| `make test` | 94 passed |
+| `make test` | 95 passed |
 | `make test-integration` | 13 passed |
 | `make audit` | runtime: no known vulnerabilities. Development tools: one accepted finding, see [SECURITY.md](SECURITY.md) |
 | `make up && make demo` | both sample documents processed |
@@ -52,7 +52,7 @@ The integration tests found one real defect during development: deleting a job r
 
 ## Known issues
 
-- One slow PDF page can exceed the processing deadline ([SECURITY.md](SECURITY.md), known gaps).
+- One hostile PDF page can exceed the processing deadline and block a worker ([SECURITY.md](SECURITY.md), known gaps).
 - After a temporary error, a job waits for the visibility timeout (4 minutes by default) before the next attempt.
 - A result object can be orphaned if a worker crashes at one specific moment.
 
