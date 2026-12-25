@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Cloud-native document processing and knowledge ingestion for AI applications"
 readme = "README.md"
 authors = [{ name = "Leo Alavi" }]
+license = "MIT"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "boto3>=1.45,<2",
