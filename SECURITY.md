@@ -1,0 +1,50 @@
+# Security
+
+KnowledgeFlow treats every uploaded document as hostile and every extracted text as confidential.
+
+Please report vulnerabilities privately to the repository owner, not in a public issue.
+
+## Threat model
+
+| Threat | Protection | State |
+| --- | --- | --- |
+| One client reads another's jobs | The client identifier from the API key is part of the database key. Foreign jobs return 404. | Tested |
+| API key leaks from configuration | Only SHA-256 hashes are configured. Comparison takes constant time. | Tested |
+| Upload form is misused | Signed for one key, type and exact size, valid for 15 minutes | Policy tested, enforcement needs AWS |
+| The upload check is bypassed | The worker checks the size again before downloading | Tested |
+| File is not what it claims | Content is inspected. Declared types are not trusted. | Tested |
+| Malformed or encrypted PDF | Reported as a permanent failure with a safe message | Tested |
+| Resource exhaustion by a document | Limits on bytes, pages, extracted characters and time | Tested, see gaps |
+| Source replaced after submission | The first claimed S3 version is used for every attempt | Tested |
+| Replayed or duplicate events | Conditional transitions make them harmless | Tested |
+| Path tricks in filenames | Filenames are never used in object keys | Tested |
+| Sensitive data in logs | Structured fields only. Exception messages are dropped. | Tested |
+| Data remains after deletion | Every object version is deleted, and the filename is removed from the job | Tested |
+| Local code reaches real AWS | Local mode requires emulator endpoints and uses dummy credentials | Tested |
+| Request flooding | Rate limits and quotas | **Not implemented** (Phase 2) |
+| Excessive cloud permissions | Separate least-privilege roles for the API and the worker | **Not implemented** (Phase 3) |
+
+## Known gaps
+
+- **PDF parsing runs inside the worker process.** The time limit is checked between pages, so one hostile page can occupy a worker until its lease expires, or use a lot of memory. Phase 2 should isolate parsing in a subprocess with hard limits.
+- **API keys do not expire and cannot be rotated without a restart.** This is acceptable locally, but not as the final service-to-service design.
+- **A presigned link works for anyone who has it** until it expires. Links must be treated as secrets.
+- **Deletion does not reach copies** that a consumer has already downloaded or embedded.
+
+## Accepted dependency findings
+
+Runtime dependencies are audited without exceptions. One finding is accepted for development tools:
+
+- **GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940), Pillow 13.0.0.** No fixed release existed on 25 December 2026. Pillow is installed only through ReportLab, which generates synthetic test PDFs. It is not in the container image, and the affected `ImageMath` function is not used. Remove the exception from the `Makefile` when a fix is released.
+
+## Security decisions
+
+1. **Presigned POST, not PUT.** Only a POST policy lets S3 enforce the file size.
+2. **404 for foreign jobs, not 403.** A 403 would confirm that the job exists.
+3. **Two buckets.** Documents and results can then have different permissions. For example, the API never needs to read documents.
+4. **Fast hash for API keys.** Keys must be long and random, so a slow password hash would add cost without benefit.
+5. **No filename in the logs.** Names such as "medical-certificate.pdf" are personal information.
+
+## Development data
+
+Only the synthetic documents in `examples/documents` and generated test data are used. The keys in `.env.example` are public demo values for local use only.
