@@ -1,6 +1,6 @@
 # AWS learning roadmap 2027
 
-This is a plan for you, Leo, to put KnowledgeFlow on AWS yourself. It contains tasks, questions and acceptance criteria. It deliberately contains no Terraform, no IAM policies and no finished commands.
+This is a self-study plan for putting KnowledgeFlow on AWS. It contains tasks, questions and acceptance criteria. It deliberately contains no Terraform, no IAM policies and no finished commands.
 
 **How to use it.** Work through the milestones in order. Before each exercise, write down what you expect. Then do it, and compare. A wrong prediction that you can explain is worth more than a correct result that you cannot.
 
@@ -78,7 +78,7 @@ Decide for yourself why each of these rights is needed by finding the call in th
 - **Synthetic documents only.** Never use real student, university or employer data.
 - **Destroy at the end of a session** until milestone 7, unless a task needs something to keep running.
 - **Never put a secret in Git, in a variable default or in an output.**
-- **Keep a diary**: prediction, result, surprise. It becomes your case study and your interview preparation.
+- **Keep a diary**: prediction, result, surprise. It is the raw material for the case study in milestone 8.
 
 ---
 

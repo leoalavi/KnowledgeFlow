@@ -2,9 +2,19 @@
 
 [![CI](https://github.com/leoalavi/KnowledgeFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/leoalavi/KnowledgeFlow/actions/workflows/ci.yml)
 
-KnowledgeFlow turns uploaded documents into clean, traceable text chunks that AI applications can use. It is an asynchronous, event-driven service built for AWS serverless infrastructure, and it runs completely on a laptop.
+KnowledgeFlow turns uploaded documents into clean, traceable text chunks that AI applications can use. It is an asynchronous, event-driven service. Today it runs completely on a laptop, with local emulators of the AWS services it is designed for.
 
-> **Status: Phases 1 and 2 are complete and tested locally. Nothing has been deployed to AWS.** The code has Lambda entry points, but Terraform, IAM policies and cloud monitoring do not exist yet. They are planned in [AWS_LEARNING_ROADMAP.md](AWS_LEARNING_ROADMAP.md). See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md).
+> **Status: a tested local application. It is not deployed to AWS and not connected to Sylla.**
+
+| Part | State |
+| --- | --- |
+| API, worker, PDF and text processing, retries, access control | **Implemented**, tested locally and in CI |
+| Database, storage and queue | **Implemented** against local emulators, never run against real AWS |
+| Lambda entry points | **Implemented**, run only locally in the AWS Lambda Python image |
+| Terraform, IAM, API Gateway, CloudWatch, deployment | **Planned**, see the [roadmap](AWS_LEARNING_ROADMAP.md) |
+| Connection to Sylla | **Planned**. There is a standalone [example client](examples/sylla_ingestion.py) with synthetic documents. |
+
+[DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) lists the test results and everything that is not verified.
 
 ## The problem
 
@@ -40,6 +50,8 @@ flowchart LR
     Q -.->|repeated failure| DLQ[[Dead-letter queue]]
     C -->|7 status, download link| API
 ```
+
+The diagram uses the names of the AWS services. Locally, DynamoDB Local, RustFS and ElasticMQ take their place, and a small bridge forwards the storage events to the queue.
 
 Files never pass through the API. [ARCHITECTURE.md](ARCHITECTURE.md) covers the state machine, failure handling and data model.
 
@@ -89,7 +101,7 @@ The published contracts are [openapi.json](docs/contracts/openapi.json) and [res
 | Choice | Reason |
 | --- | --- |
 | Python 3.14, FastAPI, Pydantic | Typed contracts, and OpenAPI generated from the code |
-| S3, SQS, DynamoDB | No servers to run, pay per use, and a natural fit for events |
+| S3, SQS and DynamoDB APIs | On AWS (planned): no servers to run, pay per use, and a natural fit for events |
 | pypdf | Pure Python, so it is easy to package for Lambda |
 | DynamoDB Local, RustFS, ElasticMQ | Free, persistent local emulation without an account ([ADR 0006](docs/adr/0006-persistent-local-emulators.md)) |
 | uv, Ruff, mypy (strict), pytest | Locked dependencies and fast feedback |
@@ -132,6 +144,6 @@ The integration tests create uniquely named resources and refuse any endpoint th
 
 [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Development status](DEVELOPMENT_STATUS.md) · [Learning guide](LEARNING.md) · [AWS roadmap](AWS_LEARNING_ROADMAP.md) · [Performance](docs/performance.md) · [Contributing](CONTRIBUTING.md) · [OrbStack](docs/operations/orbstack.md) · [TablePro](docs/operations/tablepro.md) · [Configuration](docs/operations/configuration.md)
 
-## Author
+## Author and licence
 
-Leo Alavi
+Leo Alavi. Released under the [MIT licence](LICENSE).
