@@ -1,6 +1,6 @@
 # 4. DynamoDB Local and moto for local development
 
-**Status:** accepted, December 2026
+**Status:** the S3 and SQS part is replaced by [ADR 0006](0006-persistent-local-emulators.md). DynamoDB Local is still used.
 
 ## Context
 

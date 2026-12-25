@@ -4,62 +4,70 @@ Last updated: 25 December 2026
 
 | Phase | State |
 | --- | --- |
-| 1. Local MVP | **Complete and tested locally** |
-| 2. Reliability and security | Partly done, because safe processing needed it |
-| 3. AWS infrastructure | Not started |
-| 4. Sylla integration | Not started, needs explicit approval |
+| 1. Local MVP | **Complete, tested locally** |
+| 2. Reliability and security | **Complete, tested locally** |
+| 3. AWS infrastructure | Prepared, not started. See [AWS_LEARNING_ROADMAP.md](AWS_LEARNING_ROADMAP.md). |
+| 4. Sylla integration | Standalone example only. The real connection needs explicit approval. |
 | 5. Extensions | Not planned |
 
 Nothing has been deployed. No AWS account has been used and no costs have been incurred.
 
 ## Done
 
-- Job API: create, upload form, status, list, result, retry, delete, health
-- PDF and TXT extraction, normalisation and chunking with page provenance
-- Versioned result contract with a published JSON Schema
-- DynamoDB, S3 and SQS adapters, and a local worker
-- OrbStack environment, TablePro guide, synthetic samples, end-to-end demo
+**Phase 1:** job API, PDF and TXT extraction, chunks with page provenance, versioned result contract, OrbStack environment, demo.
 
-Brought forward from Phase 2:
+**Phase 2**
 
-- Idempotent creation, duplicate-safe processing, leases with fencing
-- Retry classification and a dead-letter queue
-- API key authentication, separation of clients, upload restrictions
-- Structured logs with correlation identifiers
-- CI workflow with tests and a dependency audit
+- PDF parsing in a separate process with limits on time, memory and output, and without credentials
+- API keys with scopes, expiry and rotation. Request and document limits per client.
+- Upload policies tested against a storage server that enforces them
+- Leases with fencing, exponential backoff with jitter, a total attempt limit, recovery from killed workers
+- Dead-letter queue with commands to list and replay
+- Structured logs, correlation identifiers, metrics in CloudWatch format, local summary
+- Local data that survives `make down`
+- Load test and crash test in a separate, temporary stack
+
+**Preparation for AWS**
+
+- Lambda entry points for the API and the worker, with partial batch responses
+- Local-only code in its own package, and settings that refuse to mix local and AWS values
+- Learning roadmap with tasks and acceptance criteria. It contains no Terraform and no IAM policies on purpose.
 
 ## Verified results
 
-Run on 25 December 2026, macOS on Apple silicon, Python 3.14.7, OrbStack with Docker 29.10.2.
+Run on 25 December 2026, macOS on Apple silicon, OrbStack.
 
 | Command | Result |
 | --- | --- |
-| `make lint` | passed |
-| `make types` (strict) | passed, 32 files |
-| `make test` | 95 passed |
-| `make test-integration` | 13 passed |
-| `make audit` | runtime: no known vulnerabilities. Development tools: one accepted finding, see [SECURITY.md](SECURITY.md) |
-| `make up && make demo` | both sample documents processed |
+| `make lint`, `make types` (strict) | passed |
+| `make test` on macOS | 138 passed, 1 skipped (macOS does not enforce the memory limit) |
+| `make test` in a clean Linux container | 139 passed |
+| `make test-integration` | 22 passed |
+| `make audit` | runtime: no known vulnerabilities. Development tools: one accepted finding, see [SECURITY.md](SECURITY.md). |
+| `make up demo` | both sample documents processed |
+| `make load-test` | 0 of 180 documents failed. Figures in [performance.md](docs/performance.md). |
+| `make crash-test` | 60 of 60 completed after 6 killed workers and a database restart |
+| `make down`, then `make up` | jobs and results still there |
+| Both Lambda handlers in the AWS Python 3.14 image, run locally | documents processed, only the malformed message returned to the queue |
+| Hostile PDFs sent to the parser once by hand: compressed 1 GB stream, 3 million operators, deep nesting, page loop | each ended within 2 seconds, without harm to the caller |
 
-The integration tests found one real defect during development: deleting a job removed its filename from the database, but the model still required one, so the request failed after the deletion was recorded. It is fixed and covered by a test.
+The steps of the CI quality job were run in the Linux container. The workflow itself has not run on GitHub with these changes, because they have not been pushed.
 
 ## Not verified
 
-- Behaviour on real AWS: POST policy enforcement, IAM, notification delays, throttling
-- The TablePro steps. They follow its documentation, and have not been clicked through.
-- Performance and cost. Nothing has been measured.
-- Extraction quality on real-world PDFs. Only synthetic documents were used.
+- **Anything on real AWS:** IAM, native S3 notifications, API Gateway, Lambda scaling and cold starts, whether CloudWatch accepts the metrics
+- **TablePro itself.** Its DynamoDB driver is not installed. The same address, region and queries work from the command line.
+- **Real-world PDFs.** Only synthetic documents were used, so extraction quality is unknown.
+- **Cost per document.** This needs AWS measurements.
 
-## Known issues
+## Known limitations
 
-- One hostile PDF page can exceed the processing deadline and block a worker ([SECURITY.md](SECURITY.md), known gaps).
-- After a temporary error, a job waits for the visibility timeout (4 minutes by default) before the next attempt.
-- A result object can be orphaned if a worker crashes at one specific moment.
+- The parser process has limits but is not a full sandbox ([ADR 0007](docs/adr/0007-isolated-pdf-parsing.md)).
+- API keys are static secrets ([ADR 0008](docs/adr/0008-client-access-control.md)).
+- A job stays `PENDING_UPLOAD` until a worker picks it up ([ADR 0003](docs/adr/0003-job-state-and-leases.md)).
+- An unused result object can remain if a worker is killed and no later attempt succeeds. Deleting the job removes it.
+- No OCR. Tables and columns lose their structure.
 
 ## Next
 
-1. Run PDF parsing in a subprocess with hard time and memory limits.
-2. Rate limits and quotas for each client.
-3. Metrics: latency, queue age, failures, retries.
-4. A small, reproducible load test, with the results recorded here.
-5. Then Phase 3: Terraform, cost estimate and teardown guide. `terraform apply` needs explicit approval.
+Start milestone 0 of the [roadmap](AWS_LEARNING_ROADMAP.md). `terraform apply` needs explicit approval.

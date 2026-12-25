@@ -1,6 +1,6 @@
 # 2. FastAPI for the HTTP API
 
-**Status:** FastAPI accepted. The Lambda adapter is a proposal, to be confirmed in Phase 3.
+**Status:** accepted, December 2026. Cold start time still has to be measured on AWS.
 
 ## Context
 
@@ -8,7 +8,7 @@ The API is small, but needs validation, OpenAPI output and good local developmen
 
 ## Decision
 
-Use FastAPI, created by a factory (`create_app`) that receives its dependencies. For Lambda, evaluate **Mangum** first: it is a small library that translates API Gateway events to ASGI and needs no change to the application.
+Use FastAPI, created by a factory (`create_app`) that receives its dependencies. For Lambda, use **Mangum**, a small library that translates API Gateway events to ASGI. The entry point `aws/api.py` is one line. Mangum is an optional dependency (`aws` extra), so the local image does not contain it.
 
 ## Alternatives
 
@@ -17,6 +17,6 @@ Use FastAPI, created by a factory (`create_app`) that receives its dependencies.
 
 ## Consequences
 
-- The same application runs locally, in tests and later on Lambda.
-- FastAPI adds import time to cold starts. This has not been measured. Phase 3 should measure it before the adapter is accepted.
+- The same application runs locally, in tests and on Lambda. Both entry points were run once in the AWS Lambda Python 3.14 image, locally.
+- FastAPI adds import time to cold starts. This has not been measured on AWS. If it is too slow, only `aws/api.py` and the routing change.
 - The worker does not import FastAPI, so its package can stay smaller.

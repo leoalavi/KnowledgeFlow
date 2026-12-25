@@ -2,6 +2,8 @@
 
 TablePro can browse the jobs table in DynamoDB Local. These steps follow the TablePro documentation for version 0.92.
 
+> **Verified:** listing tables, describing the table, scanning it, and the first query below, sent from the Mac to the same address. **Not verified:** the clicks in TablePro itself, because its DynamoDB driver is a separate download and was not installed.
+
 ## Connect
 
 1. Start the database with `make up`.
@@ -43,5 +45,6 @@ Query {
 
 - The status bar shows whether a request was a **Query** or a **Scan**. On AWS, a scan is charged for the whole table.
 - Edits skip the state machine. Changing `status` by hand can create a job that the application would never produce.
-- The data is in memory and disappears after `make down`.
-- S3 objects and queue messages are not in DynamoDB. To see them, open the emulator's dashboard at <http://localhost:5566/moto-api/>.
+- The data is kept in the volume `knowledgeflow_dynamodb`. Items with `entity` set to `rate` are request counters.
+- Local passwords do not exist. DynamoDB Local accepts any credentials whose access key has only letters and digits.
+- S3 objects and queue messages are not in DynamoDB. `make metrics` shows the queue lengths, and `make dead-letters` lists failed messages.

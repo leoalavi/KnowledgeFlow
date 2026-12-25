@@ -4,7 +4,7 @@
 
 KnowledgeFlow turns uploaded documents into clean, traceable text chunks that AI applications can use. It is an asynchronous, event-driven service built for AWS serverless infrastructure, and it runs completely on a laptop.
 
-> **Status: Phase 1 (local MVP) works and is tested. Nothing has been deployed to AWS.** Terraform, Lambda packaging and cloud monitoring do not exist yet. See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md).
+> **Status: Phases 1 and 2 are complete and tested locally. Nothing has been deployed to AWS.** The code has Lambda entry points, but Terraform, IAM policies and cloud monitoring do not exist yet. They are planned in [AWS_LEARNING_ROADMAP.md](AWS_LEARNING_ROADMAP.md). See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md).
 
 ## The problem
 
@@ -33,7 +33,7 @@ flowchart LR
     API -.->|2 presigned POST form| C
     C -->|3 upload file| S3D[(S3<br/>documents)]
     S3D -->|4 ObjectCreated event| Q[[SQS queue]]
-    Q --> W[Worker]
+    Q --> W[Worker<br/>PDF parser in a<br/>restricted process]
     W -->|lease and state| DB
     W -->|5 read one version| S3D
     W -->|6 result JSON| S3R[(S3<br/>results)]
@@ -57,19 +57,19 @@ make demo
 
 ```text
 lecture-queues.pdf: 3 chunks
-  [0] p. 1-1     425 chars  Queues and back pressure A queue separates the moment work a...
-  [1] p. 1-2     469 chars  oldest message is therefore a better health signal than the ...
-  [2] p. 2-3     401 chars  message twice must leave the system in the same state as pro...
+  lecture-queues.pdf, p. 1      425 chars  Queues and back pressure A queue separates the mom...
+  lecture-queues.pdf, p. 1-2    469 chars  oldest message is therefore a better health signal...
+  lecture-queues.pdf, p. 2-3    401 chars  message twice must leave the system in the same st...
 
 study-notes.txt: 1 chunks
-  [0] no pages   476 chars  Study notes: reading a system diagram Start with the data, n...
+  study-notes.txt               476 chars  Study notes: reading a system diagram Start with t...
 ```
 
-Interactive API documentation is at <http://localhost:8080/docs>. The local demo key is `local-dev-key-alpha`. `make down` stops the containers and discards all local data.
+Interactive API documentation is at <http://localhost:8080/docs>. The local demo key is `local-dev-key-alpha`. `make metrics` summarises what happened. `make down` stops the containers and keeps the data. Only `make reset` deletes it.
 
 ## API
 
-Authenticate with the `X-API-Key` header.
+Authenticate with the `X-API-Key` header. A key belongs to one client and has scopes for reading, writing and deleting. Limits answer `429`, and temporary outages `503`, both with `Retry-After`.
 
 | Request | Purpose |
 | --- | --- |
@@ -91,7 +91,7 @@ The published contracts are [openapi.json](docs/contracts/openapi.json) and [res
 | Python 3.14, FastAPI, Pydantic | Typed contracts, and OpenAPI generated from the code |
 | S3, SQS, DynamoDB | No servers to run, pay per use, and a natural fit for events |
 | pypdf | Pure Python, so it is easy to package for Lambda |
-| DynamoDB Local and moto | Free local emulation without an account ([ADR 0004](docs/adr/0004-local-aws-emulation.md)) |
+| DynamoDB Local, RustFS, ElasticMQ | Free, persistent local emulation without an account ([ADR 0006](docs/adr/0006-persistent-local-emulators.md)) |
 | uv, Ruff, mypy (strict), pytest | Locked dependencies and fast feedback |
 
 Significant decisions are recorded in [docs/adr](docs/adr).
@@ -100,6 +100,7 @@ Significant decisions are recorded in [docs/adr](docs/adr).
 
 - The queue delivers at least once, so processing is idempotent. KnowledgeFlow does not claim exactly-once execution.
 - A worker holds a time-limited lease. Its token is checked when results are published, so a stalled worker cannot overwrite newer work.
+- Each PDF is parsed in a separate process with limits on time, memory and output, and without credentials ([ADR 0007](docs/adr/0007-isolated-pdf-parsing.md)).
 - Clients can only address their own jobs, because the client identifier is part of the database key.
 - Upload forms are short-lived and signed for one key, one content type and one exact size.
 - Logs contain identifiers, codes and timings, but no filenames or document text.
@@ -110,24 +111,26 @@ Significant decisions are recorded in [docs/adr](docs/adr).
 
 ```bash
 make test               # unit tests, no containers
-make test-integration   # DynamoDB Local and the S3/SQS emulator
+make test-integration   # against the local database, storage and queue
 make check              # lint, types and all tests
+make crash-test         # kill workers and restart the database during processing
+make load-test          # measure throughput and latency
 ```
 
-The integration tests create uniquely named resources and refuse any endpoint that is not on localhost.
+The integration tests create uniquely named resources and refuse any endpoint that is not on localhost. The last two commands use a separate, temporary stack. [Measured results](docs/performance.md) describe one laptop, not AWS.
 
 ## Known limitations
 
 - PDF and plain text only. Scanned PDFs are rejected with a clear error, because there is no OCR.
 - Tables and multi-column layouts lose their structure during extraction.
 - A job stays `PENDING_UPLOAD` after the upload until a worker picks it up ([ADR 0003](docs/adr/0003-job-state-and-leases.md)).
-- Rate limiting and quotas are not implemented yet.
-- The local emulator does not enforce upload policies or IAM. These need to be verified on AWS.
-- No performance or cost figures are published, because none have been measured.
+- API keys are static. Short-lived credentials are preferable before a production connection ([ADR 0008](docs/adr/0008-client-access-control.md)).
+- IAM cannot be tested locally, and nothing has been verified on real AWS.
+- There are no cost figures, because nothing has run on AWS.
 
 ## Documentation
 
-[Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Development status](DEVELOPMENT_STATUS.md) · [Learning guide](LEARNING.md) · [Contributing](CONTRIBUTING.md) · [OrbStack](docs/operations/orbstack.md) · [TablePro](docs/operations/tablepro.md) · [Configuration](docs/operations/configuration.md)
+[Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Development status](DEVELOPMENT_STATUS.md) · [Learning guide](LEARNING.md) · [AWS roadmap](AWS_LEARNING_ROADMAP.md) · [Performance](docs/performance.md) · [Contributing](CONTRIBUTING.md) · [OrbStack](docs/operations/orbstack.md) · [TablePro](docs/operations/tablepro.md) · [Configuration](docs/operations/configuration.md)
 
 ## Author
 

@@ -10,24 +10,33 @@ Please report vulnerabilities privately to the repository owner, not in a public
 | --- | --- | --- |
 | One client reads another's jobs | The client identifier from the API key is part of the database key. Foreign jobs return 404. | Tested |
 | API key leaks from configuration | Only SHA-256 hashes are configured. Comparison takes constant time. | Tested |
-| Upload form is misused | Signed for one key, type and exact size, valid for 15 minutes | Policy tested, enforcement needs AWS |
+| A leaked or old key stays useful | Scopes, optional expiry, and rotation without downtime | Tested |
+| Upload form is misused | Signed for one key, type and exact size, valid for 15 minutes | Tested, refused by the storage server |
+| Objects are read without a link | Private buckets | Tested locally |
 | The upload check is bypassed | The worker checks the size again before downloading | Tested |
 | File is not what it claims | Content is inspected. Declared types are not trusted. | Tested |
 | Malformed or encrypted PDF | Reported as a permanent failure with a safe message | Tested |
-| Resource exhaustion by a document | Limits on bytes, pages, extracted characters, chunks and time | Tested, see gaps |
+| Resource exhaustion by a document | Limits on bytes, pages, characters and chunks. PDFs are parsed in a process with limits on time, memory and output. | Tested, memory limit on Linux |
+| A parser exploit steals credentials | The parser process receives no credentials or settings | Tested, see gaps |
 | Source replaced after submission | The first claimed S3 version is used for every attempt | Tested |
 | Replayed or duplicate events | Conditional transitions make them harmless | Tested |
 | Path tricks in filenames | Filenames are never used in object keys | Tested |
 | Sensitive data in logs | Structured fields only. Exception messages are dropped. | Tested |
 | Data remains after deletion | Every object version is deleted, and the filename is removed from the job | Tested |
 | Local code reaches real AWS | Local mode requires emulator endpoints and uses dummy credentials | Tested |
-| Request flooding | Rate limits and quotas | **Not implemented** (Phase 2) |
+| A client floods the API | Requests per minute and documents per day, counted atomically | Tested |
+| Large request bodies | Refused above 16 KiB, or without a length | Tested |
+| Responses with links are cached | `Cache-Control: no-store` | Tested |
+| Anonymous flooding | Throttling in API Gateway | **Not implemented** (Phase 3) |
 | Excessive cloud permissions | Separate least-privilege roles for the API and the worker | **Not implemented** (Phase 3) |
 
 ## Known gaps
 
-- **PDF parsing runs inside the worker process.** The time limit is checked between pages, so one hostile page can block a worker indefinitely or use a lot of memory. An expired lease does not stop it, and other workers will receive the same document until its deliveries run out. On Lambda, the function timeout would end it. Phase 2 should isolate parsing in a subprocess with hard limits.
-- **API keys do not expire and cannot be rotated without a restart.** This is acceptable locally, but not as the final service-to-service design.
+- **The parser process is limited, not sandboxed.** It cannot exhaust the worker or inherit its secrets, but it runs as the same user and could open network connections or read files. On AWS, a parser exploit could try to reach the function's credentials through the parent process. Least-privilege roles limit the damage.
+- **API keys are static secrets.** Evaluate IAM authorisation or JWTs before a production connection ([ADR 0008](docs/adr/0008-client-access-control.md)).
+- **Keys are read at start-up.** Removing one takes effect after a restart or a new deployment.
+- **Encryption at rest and IAM are not configured**, because they belong to the AWS deployment.
+- **`/health/ready` needs no key and calls three services.** Do not expose it publicly on AWS.
 - **A presigned link works for anyone who has it** until it expires. Links must be treated as secrets.
 - **Deletion does not reach copies** that a consumer has already downloaded or embedded.
 

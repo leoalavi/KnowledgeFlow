@@ -18,4 +18,5 @@ SQS can deliver a message twice, and a worker can pause for longer than its visi
 
 - Work may be done twice, but only one result is ever published.
 - Uploads go from S3 to SQS without passing through our code, so nothing can record the moment between upload and processing. Such a job still says `PENDING_UPLOAD`. An extra "upload finished" call would make the status prettier, but clients could forget it or send it falsely.
-- Leases are not extended, so processing must finish within one lease. This is enforced by the processing deadline and checked when settings load.
+- Leases are not extended, so processing must finish within one lease. The parser is killed at its deadline, and the settings refuse a lease that is not longer.
+- A refused "complete" update does not prove that the lease was lost. If the answer to a successful write disappears, the SDK repeats the write and the repeated one is refused. The worker therefore reads the job again before it deletes its own result.

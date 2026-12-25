@@ -30,6 +30,8 @@ So the *effect* has to happen once, even if the work happens twice. In [processo
 
 The third step is easy to forget. Without it, a worker that paused for five minutes would wake up and overwrite its successor's result.
 
+There is a trap in the other direction too. The database can save "completed" and then lose the connection before answering. The SDK repeats the write, the condition is no longer true, and the answer is "refused". A worker that believed this would delete the result it had just published. *Refused* does not mean *not done*, so the worker reads the job again first.
+
 ## 4. DynamoDB data modelling
 
 Start with the questions, not the entities. This API asks two: "this job of this client" and "this client's newest jobs". One key design answers both: partition by client, sort by a time-ordered identifier.
@@ -46,9 +48,23 @@ The dead-letter queue collects messages that failed repeatedly. It is an alarm, 
 
 One correlation identifier is stored with the job, so the API request and the later background work can be found together in the logs. The age of the oldest message is usually a better alarm than the length of the queue, because it shows how long clients are waiting.
 
-## 6. Terraform and IAM (Phase 3)
+**Backoff with jitter.** After a temporary error, the message is hidden for a delay that doubles each time. The random part matters: without it, a hundred messages that failed together would return together and overload the database again.
 
-Not implemented yet. The ideas to prepare:
+**Metrics.** [observability.py](src/knowledgeflow/observability.py) writes metrics as log lines that CloudWatch understands. Every combination of dimension values costs money, so a job identifier must never be a dimension.
+
+## 6. Isolating untrusted input
+
+Python cannot stop a thread, and a check between pages does not help when one page never ends. Only the operating system can stop such code, and it does so per process. So each PDF is parsed in a child process with limits on time, memory and output, started without credentials. See [isolation.py](src/knowledgeflow/processing/isolation.py) and [ADR 0007](docs/adr/0007-isolated-pdf-parsing.md).
+
+Notice how the errors are sorted: a timeout may be a busy machine (retry), a crash is the document's fault (do not retry), and a parser that cannot start is our fault (keep the message).
+
+## 7. Limits and fairness
+
+A rate limit must hold across all instances, so the counter lives in the database. Adding 1 and checking the limit happen in one conditional write. Reading first and writing afterwards would let parallel requests slip through. A test sends 40 at once and expects exactly 10 to pass.
+
+## 8. Terraform and IAM (Phase 3)
+
+Not implemented. You will build this yourself with [AWS_LEARNING_ROADMAP.md](AWS_LEARNING_ROADMAP.md). The ideas to prepare:
 
 - Terraform compares the desired configuration with its recorded *state* and with reality, then shows a plan. The state can contain secrets, and needs locking and restricted access.
 - An IAM role answers "what may this code do?". The API should be able to sign uploads but not read documents. The worker should read documents but not create jobs. A presigned URL can never do more than the role that signed it.
@@ -61,8 +77,11 @@ Not implemented yet. The ideas to prepare:
 | Polling instead of webhooks | Simple, nothing to deliver | Delay and extra requests |
 | Characters instead of tokens | Independent of any model | Consumers must allow a margin |
 | No secondary index | Cheaper writes | No search by status |
-| Emulators for tests | Free and fast | IAM and policies stay unverified |
-| New result key for each attempt | Safe with concurrent workers | Possible orphaned objects |
+| Emulators for tests | Free and fast | IAM stays unverified |
+| A new process for each PDF | Hard limits, no credentials | Start-up time for every PDF |
+| Fixed-window rate limit | One cheap write | Up to twice the limit around a boundary |
+| Client is the tenant | Simple, strong separation | Consumers must separate their own users |
+| New result key for each attempt | Safe with concurrent workers | Leftovers need cleaning up |
 
 ## Interview questions
 
@@ -78,6 +97,10 @@ Answer aloud first, then check the code.
 8. A client uploads two different files with the same form. Which one is processed, and why is it the same one after a retry?
 9. When would you choose a FIFO queue, and would it remove the need for idempotency?
 10. How would you find every log entry for one failed document?
+11. A database update is refused because its condition failed. Why might it still have succeeded?
+12. Why does the dead-letter replay ask for a retry instead of moving the message back?
+13. What does the child process protect against, and what does it not protect against?
+14. Why is a client identifier a bad metric dimension?
 
 ## Exercises
 
@@ -93,37 +116,18 @@ Do these without looking for a finished solution. Write the test first.
 
 **Phase 2**
 
-6. Extend the lease with a heartbeat for long documents. What should happen when an extension is refused?
-7. Run PDF extraction in a subprocess that is killed after a time limit.
-8. Write a command that moves messages from the dead-letter queue back to the main queue. How do you avoid an endless loop?
+6. Remove `_is_published` from `processor.py`. Which test fails, and what would a client have seen?
+7. Extend the lease with a heartbeat for long documents. What should happen when an extension is refused?
+8. Replace the fixed window with a token bucket, still using one conditional write.
+9. Write a PDF that makes the parser slow. Watch it being stopped with `make logs`, and explain every log line.
+10. Change `backoff` to a constant and run `make crash-test` a few times. What changes, and why is that hard to see with 60 documents?
 
 **Phase 3**
 
-9. Write the worker's IAM policy by hand before looking at a generated one. Remove one permission at a time, and predict the error.
-10. Estimate the cost of 10,000 documents of 2 MB each. Which assumption changes the result most?
+The exercises are in [AWS_LEARNING_ROADMAP.md](AWS_LEARNING_ROADMAP.md).
 
-## AWS Certified Developer – Associate (DVA-C02)
+## Certification
 
-Mapped to the content domains and tasks of the [official exam guide](https://docs.aws.amazon.com/aws-certification/latest/developer-associate-02/developer-associate-02.html), checked in December 2026. Check it again before booking.
-
-| Domain and task | Covered here | Not covered yet |
-| --- | --- | --- |
-| **1. Development (32%)** | | |
-| Develop code for applications hosted on AWS | Queues, idempotency, retries, loose coupling | Step Functions, EventBridge |
-| Develop code for AWS Lambda | Handler independent of the transport | Packaging, layers, concurrency (Phase 3) |
-| Use data stores | Key design, conditions, transactions, TTL, consistency | Secondary indexes, caching |
-| **2. Security (26%)** | | |
-| Authentication and authorisation | API keys, ownership, presigned URLs | IAM, Cognito, STS (Phase 3) |
-| Encryption | Concepts only | KMS, bucket encryption (Phase 3) |
-| Sensitive data in application code | Hashed keys, log hygiene | Secrets Manager (Phase 3) |
-| **3. Deployment (24%)** | | |
-| Prepare application artifacts | Container image, locked dependencies | Lambda packages |
-| Test in development environments | Emulators, integration tests | Deployed test stages |
-| Automate deployment testing | GitHub Actions for tests | Test events, API stages |
-| Deploy with CI/CD services | Not covered | CodePipeline, CodeDeploy, SAM. The exam expects the AWS tools, so study them separately. |
-| **4. Troubleshooting and optimisation (18%)** | | |
-| Root cause analysis | Structured logs, dead-letter queue | CloudWatch Logs Insights |
-| Instrument for observability | Correlation identifiers, health checks | Metrics, X-Ray, alarms |
-| Optimise applications | Not covered | Memory tuning, concurrency, caching |
+DVA-C03 replaced DVA-C02. The last day to take DVA-C02 was 30 November 2026. The mapping to the current exam is in the [roadmap](AWS_LEARNING_ROADMAP.md#mapping-to-the-exam).
 
 Preparation for Microsoft AI-103 is only touched indirectly: chunking and provenance are the first half of a retrieval pipeline.

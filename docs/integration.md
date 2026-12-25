@@ -4,10 +4,18 @@
 
 ## Steps
 
-1. `POST /v1/jobs` with the filename, content type and **exact** size in bytes. Send an `Idempotency-Key`, so a repeated request returns the same job.
+1. `POST /v1/jobs` with the filename, content type and **exact** size in bytes. Send an `Idempotency-Key`, so a repeated request returns the same job. If `upload` is `null`, the file has already arrived.
 2. Send a multipart POST to `upload.url`. Include every entry of `upload.fields`, then the file as the last field, named `file`. Do not send your API key to this address.
 3. Poll `GET /v1/jobs/{id}` until the status is `COMPLETED` or `FAILED`. Start at about one second and slow down.
 4. `GET /v1/jobs/{id}/result`, then download `download_url` before it expires. Do not store the link.
+
+On `429` and `503`, wait for the number of seconds in `Retry-After` and repeat the request.
+
+The example can also write the chunks as JSON Lines, ready for an embedding step. Each record has a stable identifier, the text and a citation such as `lecture.pdf, p. 1-2`:
+
+```bash
+uv run python examples/sylla_ingestion.py --output chunks.jsonl
+```
 
 ## Using the result
 
@@ -34,10 +42,12 @@ Extracted text is untrusted. A document can contain instructions aimed at a lang
 | `ENCRYPTED_DOCUMENT` | The PDF needs a password |
 | `MALFORMED_DOCUMENT`, `EMPTY_DOCUMENT` | The file cannot be read, or is empty |
 | `CONTENT_TYPE_MISMATCH`, `UNSUPPORTED_ENCODING` | Not the declared type, or not UTF-8 text |
-| `SIZE_MISMATCH`, `FILE_TOO_LARGE`, `LIMIT_EXCEEDED` | A size, page or text limit was broken |
+| `SIZE_MISMATCH`, `FILE_TOO_LARGE`, `LIMIT_EXCEEDED` | A size, page, text or memory limit was broken |
 | `SOURCE_NOT_FOUND` | The uploaded file no longer exists |
-| `PROCESSING_TIMEOUT`, `PROCESSING_ERROR` | Temporary. Retry. |
+| `PROCESSING_TIMEOUT`, `PROCESSING_ERROR` | Possibly temporary. Retry. A job can be attempted ten times in total. |
 
 ## Before production
 
 A real connection needs explicit approval, a dedicated client identity, and stronger service-to-service authentication than a static key.
+
+KnowledgeFlow separates clients, not the users of a client. The consumer must store which user owns which `job_id`, and check it on every request.
