@@ -14,7 +14,9 @@ def main(behaviour: str, limits: dict[str, int]) -> None:
             while True:
                 pass
         case "crash":
-            os.kill(os.getpid(), signal.SIGSEGV)
+            # The parent only sees "ended by a signal". SIGKILL has the same effect as SIGSEGV,
+            # without a crash report and a "Python quit unexpectedly" window on macOS.
+            os.kill(os.getpid(), signal.SIGKILL)
         case "memory":
             _restrict_process(limits)
             try:
