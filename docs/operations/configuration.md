@@ -6,7 +6,7 @@ Settings are environment variables with the prefix `KF_`, defined in [config.py]
 | --- | --- | --- |
 | `KF_ENVIRONMENT` | `local` | `local` requires emulator endpoints. `aws` forbids them. |
 | `KF_AWS_REGION` | `ap-southeast-2` | |
-| `KF_LOG_LEVEL` | `INFO` | |
+| `KF_LOG_LEVEL` | `INFO` | Metrics are log lines at level `INFO`, so a higher level also switches the metrics off |
 | `KF_DYNAMODB_ENDPOINT_URL`, `KF_S3_ENDPOINT_URL`, `KF_SQS_ENDPOINT_URL` | none | Emulator addresses, local only |
 | `KF_S3_PUBLIC_ENDPOINT_URL` | none | Address used in presigned links, when clients reach S3 under another name |
 | `KF_JOBS_TABLE`, `KF_DOCUMENTS_BUCKET`, `KF_RESULTS_BUCKET`, `KF_PROCESSING_QUEUE`, `KF_DEAD_LETTER_QUEUE` | `knowledgeflow-local-*` | Resource names. Required when the environment is `aws`. |

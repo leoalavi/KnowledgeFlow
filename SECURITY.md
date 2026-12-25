@@ -38,6 +38,7 @@ Please report vulnerabilities privately to the repository owner, not in a public
 - **Encryption at rest and IAM are not configured**, because they belong to the AWS deployment.
 - **`/health/ready` needs no key and calls three services.** Do not expose it publicly on AWS.
 - **A presigned link works for anyone who has it** until it expires. Links must be treated as secrets.
+- **An upload form can be used more than once** until it expires. Only the first version is processed, but the others take up storage until the job is deleted. A lifecycle rule for old versions belongs to Phase 3.
 - **Deletion does not reach copies** that a consumer has already downloaded or embedded.
 
 ## Accepted dependency findings
