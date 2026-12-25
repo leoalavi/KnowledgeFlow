@@ -225,6 +225,13 @@ class TestOperations:
             EndpointConnectionError(endpoint_url="http://db"),
             ClientError({"Error": {"Code": "ThrottlingException"}}, "Query"),
             ClientError(
+                {
+                    "Error": {"Code": "TransactionCanceledException"},
+                    "CancellationReasons": [{"Code": "TransactionConflict"}, {"Code": "None"}],
+                },  # type: ignore[typeddict-unknown-key]
+                "TransactWriteItems",
+            ),
+            ClientError(
                 {"Error": {"Code": "X"}, "ResponseMetadata": {"HTTPStatusCode": 500}},  # type: ignore[typeddict-item]
                 "Query",
             ),

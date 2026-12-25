@@ -56,12 +56,17 @@ def sqs_client(settings: Settings) -> SQSClient:
     return boto3.client("sqs", **_options(settings, settings.sqs_endpoint_url))
 
 
-_THROTTLING = {
+_TEMPORARY_CODES = {
     "ProvisionedThroughputExceededException",
     "RequestLimitExceeded",
     "SlowDown",
     "Throttling",
     "ThrottlingException",
+    # Reasons for a cancelled transaction. A conflict means that another request was changing the
+    # same item at that moment, for example one with the same Idempotency-Key.
+    "ProvisionedThroughputExceeded",
+    "ThrottlingError",
+    "TransactionConflict",
 }
 
 
@@ -69,5 +74,7 @@ def is_temporary(error: Exception) -> bool:
     """Whether a dependency was unreachable or overloaded, so that a later attempt may succeed."""
     if isinstance(error, ClientError):
         status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
-        return status >= 500 or error.response["Error"]["Code"] in _THROTTLING  # noqa: PLR2004
+        reasons = error.response.get("CancellationReasons", [])
+        codes = {error.response["Error"]["Code"], *(reason.get("Code") for reason in reasons)}
+        return status >= 500 or not codes.isdisjoint(_TEMPORARY_CODES)  # noqa: PLR2004
     return isinstance(error, HTTPClientError | BotoConnectionError)
