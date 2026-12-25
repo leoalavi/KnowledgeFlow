@@ -119,7 +119,7 @@ One partition holds all of a client's jobs. A single very busy client could reac
 | The retry message cannot be sent | The job stays `QUEUED` and can be retried again after 15 minutes. |
 | The job is deleted during processing | Publishing fails its condition, and the worker removes its own output. |
 | An upload arrives after deletion | The worker purges it. |
-| A second upload arrives after completion | It is ignored. The extra version stays in S3 until the job is deleted. |
+| An upload form is used again | The first claimed version stays the source. The worker deletes every other version when its event arrives. |
 | Two requests with the same `Idempotency-Key` collide | One creates the job. The other gets that job, or a 503 if DynamoDB reports a conflict, and can be repeated safely. |
 
 Three durations must stay in this order, and the settings refuse to load otherwise:
@@ -143,7 +143,7 @@ Logs are JSON, one event per line. The API stores a correlation identifier with 
 | `Requests`, `RequestMs`, `ClientErrors`, `ServerErrors`, `RateLimited` | API |
 | `JobsCreated`, `JobRetries` | API |
 | `QueueWaitMs`, `ProcessingMs`, `EndToEndMs`, `DocumentBytes`, `Chunks` | Worker |
-| `JobsCompleted`, `JobsFailed` (by failure code), `TransientErrors`, `ResultsDiscarded`, `MessagesIgnored`, `InvalidMessages` | Worker |
+| `JobsCompleted`, `JobsFailed` (by failure code), `TransientErrors`, `ResultsDiscarded`, `ExtraUploadsRemoved`, `MessagesIgnored`, `InvalidMessages` | Worker |
 | Queue length and age, dead letters, function duration | AWS provides these. Locally, `make metrics` shows queue lengths. |
 
 ## AWS limits that shape the design

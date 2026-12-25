@@ -40,19 +40,26 @@ Run on 25 December 2026, macOS on Apple silicon, OrbStack.
 | Command | Result |
 | --- | --- |
 | `make lint`, `make types` (strict) | passed |
-| `make test` on macOS | 139 passed, 1 skipped (macOS does not enforce the memory limit) |
-| `make test` in a clean Linux container | 140 passed |
-| `make test-integration` | 22 passed |
+| `make test` on macOS | 144 passed, 1 skipped (macOS does not enforce the memory limit) |
+| `make test` in a clean Linux container | 145 passed |
+| `make test-integration` | 23 passed |
 | `make audit` | runtime: no known vulnerabilities. Development tools: one accepted finding, see [SECURITY.md](SECURITY.md). |
 | `make up demo` | both sample documents processed |
 | `make load-test` | 0 of 180 documents failed. Figures in [performance.md](docs/performance.md). |
 | `make crash-test` | 60 of 60 completed after 6 killed workers and a database restart |
+| One upload form used 200 times, once by hand | all 200 accepted by storage, 1 version left after 7 seconds, 0 after deleting the job |
 | `make down`, then `make up` | jobs and results still there |
 | TablePro 0.92.1 with its DynamoDB driver | connected, listed the table, ran both queries of the [guide](docs/operations/tablepro.md) |
 | Both Lambda handlers in the AWS Python 3.14 image, run locally | documents processed, only the malformed message returned to the queue |
 | Hostile PDFs sent to the parser once by hand: compressed 1 GB stream, 3 million operators, deep nesting, page loop | each ended within 2 seconds, without harm to the caller |
 
-The CI workflow last passed on GitHub for commit `ff2bf84` on 25 December 2026. It runs lint, strict types, the unit and integration tests, the dependency audit and the end-to-end demo. Later changes were checked locally only.
+GitHub Actions runs lint, strict types, the unit and integration tests, the dependency audit and the end-to-end demo on every push. The badge in the [README](README.md) shows the latest result.
+
+## Investigated: Python crash reports on macOS
+
+On 25 December 2026, macOS reported eight times that Python had quit unexpectedly. **The cause was a unit test, not the application.** `test_crash_or_exhaustion_is_a_permanent_failure` starts a child process that ends itself with a segmentation fault, to prove that a crashing parser does not harm the worker. In the first seven reports, the crashed thread was inside `os.kill`, called by the process itself. The eighth was produced on purpose by running only that test file.
+
+The load and crash tests were not involved: they stop workers inside Linux containers, which macOS does not report. The test now ends its child with `SIGKILL`. The worker handles both signals in the same way, and macOS shows no window for this one.
 
 ## Not verified
 

@@ -64,7 +64,7 @@ Who may do what. Turning this table into policies is your task:
 | Identity | Needs | Must not be able to |
 | --- | --- | --- |
 | API function | Read and write jobs, sign uploads and result downloads, delete a client's objects, send retry messages | Consume the queue |
-| Worker function | Consume the queue and change visibility, read and update jobs, read documents, write and delete results | Send messages, create jobs |
+| Worker function | Consume the queue and change visibility, read and update jobs, read documents, delete document versions, write and delete results | Send messages, create jobs |
 | S3 service | Send to the processing queue, from one bucket only | Send to any other queue |
 | Deploy role | Manage this stack's resources, from one repository and branch only | Touch anything outside the stack |
 | You | Administer, with short-lived credentials and MFA | Use a permanent access key |

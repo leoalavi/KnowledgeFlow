@@ -19,6 +19,7 @@ Please report vulnerabilities privately to the repository owner, not in a public
 | Resource exhaustion by a document | Limits on bytes, pages, characters and chunks. PDFs are parsed in a process with limits on time, memory and output. | Tested, memory limit on Linux |
 | A parser exploit steals credentials | The parser process receives no credentials or settings | Tested, see gaps |
 | Source replaced after submission | The first claimed S3 version is used for every attempt | Tested |
+| One upload form fills the storage | Only the first claimed version is kept. The worker deletes the others. | Tested |
 | Replayed or duplicate events | Conditional transitions make them harmless | Tested |
 | Path tricks in filenames | Filenames are never used in object keys | Tested |
 | Sensitive data in logs | Structured fields only. Exception messages are dropped. | Tested |
@@ -38,7 +39,8 @@ Please report vulnerabilities privately to the repository owner, not in a public
 - **Encryption at rest and IAM are not configured**, because they belong to the AWS deployment.
 - **`/health/ready` needs no key and calls three services.** Do not expose it publicly on AWS.
 - **A presigned link works for anyone who has it** until it expires. Links must be treated as secrets.
-- **An upload form can be used more than once** until it expires. Only the first version is processed, but the others take up storage until the job is deleted. A lifecycle rule for old versions belongs to Phase 3.
+- **Extra uploads exist for a short time.** S3 cannot limit how often a form is used within its 15 minutes, so extra versions take up storage until the worker handles their events. If the worker is down or a removal keeps failing, they stay longer. `ExtraUploadsRemoved` shows such use, and a lifecycle rule should be the second line of defence on AWS (Phase 3).
+- **Documents have no maximum age.** Sources and results stay until the client deletes the job. The daily quota limits growth (by default 1000 documents of at most 25 MiB per client), but does not cap the total. Retention is a decision for Phase 3.
 - **Deletion does not reach copies** that a consumer has already downloaded or embedded.
 
 ## Accepted dependency findings
