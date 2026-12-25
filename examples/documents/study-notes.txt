@@ -1,0 +1,7 @@
+Study notes: reading a system diagram
+
+Start with the data, not the boxes. Ask where each piece of information is created, where it is stored, and who is allowed to change it.
+
+Next, follow a single request from beginning to end. At every arrow, ask what happens when the other side is slow, unavailable, or answers twice.
+
+Finally, look for state that lives in two places. Two copies of the same fact will disagree at some point, so the design should say which copy is right.

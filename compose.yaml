@@ -1,0 +1,74 @@
+# Local environment for OrbStack. All state is in memory: `docker compose down` resets it.
+name: knowledgeflow
+
+x-app: &app
+  image: knowledgeflow:local
+  environment: &app-environment
+    KF_ENVIRONMENT: local
+    KF_AWS_REGION: ${KF_AWS_REGION:-ap-southeast-2}
+    KF_LOG_LEVEL: ${KF_LOG_LEVEL:-INFO}
+    KF_DYNAMODB_ENDPOINT_URL: http://dynamodb:8000
+    KF_S3_ENDPOINT_URL: http://aws:5000
+    # Presigned URLs are used from the host, which cannot resolve the name "aws".
+    KF_S3_PUBLIC_ENDPOINT_URL: http://localhost:${KF_PORT_AWS:-5566}
+    KF_SQS_ENDPOINT_URL: http://aws:5000
+    KF_API_KEY_HASHES: ${KF_API_KEY_HASHES:?Run "make setup" to create .env}
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  dynamodb:
+    image: amazon/dynamodb-local:3.3.2
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+    ports: ["127.0.0.1:${KF_PORT_DYNAMODB:-8000}:8000"]
+    healthcheck:
+      # Any HTTP answer, even 400, means that the server is up.
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8000"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  aws: # S3 and SQS emulation
+    image: motoserver/moto:5.2.7
+    ports: ["127.0.0.1:${KF_PORT_AWS:-5566}:5000"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5000/moto-api/')"
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  provision:
+    <<: *app
+    build: .
+    command: ["python", "-m", "knowledgeflow.local.provision"]
+    depends_on:
+      dynamodb: { condition: service_healthy }
+      aws: { condition: service_healthy }
+
+  api:
+    <<: *app
+    ports: ["127.0.0.1:${KF_PORT_API:-8080}:8080"]
+    depends_on:
+      provision: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8080/health/ready')"
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "knowledgeflow.worker.poller"]
+    stop_grace_period: 30s
+    depends_on:
+      provision: { condition: service_completed_successfully }
