@@ -8,11 +8,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from knowledgeflow.api.app import create_app
-from knowledgeflow.config import Environment, Settings
+from knowledgeflow.config import ApiKey, Environment, Settings
 from knowledgeflow.domain.keys import upload_key
 from knowledgeflow.domain.models import Job
 from knowledgeflow.services.processor import DocumentProcessor, Outcome
-from tests.fakes import FakeQueue, FakeRepository, FakeStore
+from tests.fakes import FakeQueue, FakeRateLimiter, FakeRepository, FakeStore
 
 ALPHA, BETA = "client-alpha", "client-beta"
 KEYS = {ALPHA: "alpha-test-key", BETA: "beta-test-key"}
@@ -26,9 +26,12 @@ class System:
     repository: FakeRepository = field(default_factory=FakeRepository)
     store: FakeStore = field(default_factory=FakeStore)
     queue: FakeQueue = field(default_factory=FakeQueue)
+    limiter: FakeRateLimiter = field(default_factory=FakeRateLimiter)
 
     def __post_init__(self) -> None:
-        self.api = TestClient(create_app(self.settings, self.repository, self.store, self.queue))
+        self.api = TestClient(
+            create_app(self.settings, self.repository, self.store, self.queue, self.limiter)
+        )
         self.processor = DocumentProcessor(self.repository, self.store, self.settings)
 
     def headers(self, client: str = ALPHA, **extra: str) -> dict[str, str]:
@@ -65,9 +68,23 @@ class System:
         return self.repository.jobs[client, job_id]
 
 
+RESOURCES: dict[str, Any] = {
+    "environment": Environment.AWS,
+    "jobs_table": "jobs",
+    "documents_bucket": "documents",
+    "results_bucket": "results",
+    "processing_queue": "processing",
+    "dead_letter_queue": "dead-letters",
+}
+
+
+def api_key(client: str, key: str, **options: Any) -> ApiKey:
+    return ApiKey(client_id=client, sha256=sha256(key.encode()).hexdigest(), **options)
+
+
 def make_settings(**overrides: Any) -> Settings:
-    hashes = {client: sha256(key.encode()).hexdigest() for client, key in KEYS.items()}
-    return Settings(environment=Environment.AWS, api_key_hashes=hashes, **overrides)
+    keys = [api_key(client, key) for client, key in KEYS.items()]
+    return Settings(**(RESOURCES | {"api_keys": keys} | overrides))
 
 
 @pytest.fixture(autouse=True)
@@ -76,6 +93,10 @@ def _clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for name in [n for n in os.environ if n.startswith("KF_")]:
         monkeypatch.delenv(name)
+    # Unit tests must never look for, or use, real AWS credentials.
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
 
 
 @pytest.fixture

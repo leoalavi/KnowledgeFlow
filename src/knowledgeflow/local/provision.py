@@ -11,14 +11,17 @@ from knowledgeflow.observability import configure_logging, log_event
 
 logger = logging.getLogger(__name__)
 
+# The local S3 server calls event_bridge.py. In AWS this is the ARN of the processing queue.
+_WEBHOOK_ARN = "arn:rustfs:sqs::primary:webhook"
+
 
 def provision(settings: Settings) -> None:
     """Idempotent. In AWS, Terraform owns these resources."""
     if settings.environment is not Environment.LOCAL:
         raise RuntimeError("Local provisioning must never run against AWS")
     _create_table(settings)
-    queue_arn = _create_queues(settings)
-    _create_buckets(settings, queue_arn)
+    _create_queues(settings)
+    _create_buckets(settings)
 
 
 def _create_table(settings: Settings) -> None:
@@ -45,11 +48,13 @@ def _create_table(settings: Settings) -> None:
     )
 
 
-def _create_queues(settings: Settings) -> str:
+def _create_queues(settings: Settings) -> None:
     client = sqs_client(settings)
 
     def create(name: str, attributes: dict[str, str]) -> str:
-        url = client.create_queue(QueueName=name, Attributes=attributes)["QueueUrl"]  # type: ignore[arg-type]
+        # Set the attributes separately: creating an existing queue with new values is an error.
+        url = client.create_queue(QueueName=name)["QueueUrl"]
+        client.set_queue_attributes(QueueUrl=url, Attributes=attributes)  # type: ignore[arg-type]
         response = client.get_queue_attributes(QueueUrl=url, AttributeNames=["QueueArn"])
         return response["Attributes"]["QueueArn"]
 
@@ -60,7 +65,7 @@ def _create_queues(settings: Settings) -> str:
         "deadLetterTargetArn": dead_letter_arn,
         "maxReceiveCount": settings.max_receive_count,
     }
-    return create(
+    create(
         settings.processing_queue,
         {
             "VisibilityTimeout": str(settings.visibility_timeout_seconds),
@@ -69,7 +74,7 @@ def _create_queues(settings: Settings) -> str:
     )
 
 
-def _create_buckets(settings: Settings, queue_arn: str) -> None:
+def _create_buckets(settings: Settings) -> None:
     client = s3_client(settings)
     for bucket in (settings.documents_bucket, settings.results_bucket):
         try:
@@ -96,7 +101,7 @@ def _create_buckets(settings: Settings, queue_arn: str) -> None:
         NotificationConfiguration={
             "QueueConfigurations": [
                 {
-                    "QueueArn": queue_arn,
+                    "QueueArn": _WEBHOOK_ARN,
                     "Events": ["s3:ObjectCreated:*"],
                     "Filter": {"Key": {"FilterRules": [{"Name": "prefix", "Value": "uploads/"}]}},
                 }

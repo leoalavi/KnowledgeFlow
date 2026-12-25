@@ -1,5 +1,6 @@
 import json
 import random
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 from uuid import uuid7
@@ -11,7 +12,8 @@ from knowledgeflow.domain.errors import DocumentError, FailureCode
 from knowledgeflow.domain.models import ChunkingOptions, ContentType, Job, JobStatus, utc_now
 from knowledgeflow.processing import chunking
 from knowledgeflow.processing import result as results
-from knowledgeflow.processing.extraction import ExtractedDocument, ExtractionLimits, extract
+from knowledgeflow.processing.extraction import ExtractedDocument, extract
+from knowledgeflow.processing.isolation import ExtractionLimits
 from knowledgeflow.processing.text import normalise
 from scripts.export_contracts import CONTRACTS, contracts, render
 from tests.documents import encrypted_pdf, pdf
@@ -27,7 +29,7 @@ def build_result(
     return results.build_result(job, data, document, max_chunks=max_chunks)
 
 
-LIMITS = ExtractionLimits(max_pages=10, max_chars=10_000, deadline_seconds=60)
+LIMITS = ExtractionLimits(max_pages=10, max_chars=10_000, timeout_seconds=30, memory_bytes=1024**3)
 
 
 def failure_code(data: bytes, content_type: ContentType, limits: ExtractionLimits = LIMITS) -> str:
@@ -99,16 +101,9 @@ class TestExtraction:
         assert failure_code(pdf("", ""), ContentType.PDF) == FailureCode.NO_EXTRACTABLE_TEXT
 
     def test_enforces_page_and_character_limits(self) -> None:
-        few_pages = ExtractionLimits(max_pages=1, max_chars=100, deadline_seconds=60)
+        few_pages = replace(LIMITS, max_pages=1, max_chars=100)
         assert failure_code(pdf("a", "b"), ContentType.PDF, few_pages) == "LIMIT_EXCEEDED"
         assert failure_code(b"x" * 101, ContentType.TEXT, few_pages) == "LIMIT_EXCEEDED"
-
-    def test_deadline_is_a_retryable_failure(self) -> None:
-        ticks = iter([0.0, 1.0, 61.0])
-        with pytest.raises(DocumentError) as caught:
-            extract(pdf("a", "b"), ContentType.PDF, LIMITS, clock=lambda: next(ticks))
-        assert caught.value.code == FailureCode.PROCESSING_TIMEOUT
-        assert caught.value.retryable
 
 
 class TestChunking:

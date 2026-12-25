@@ -5,13 +5,14 @@ from datetime import timedelta
 from uuid import UUID, uuid7
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from pydantic import ValidationError
 
 from knowledgeflow.config import Environment, Settings
 from knowledgeflow.domain.errors import FailureCode
 from knowledgeflow.domain.models import ALLOWED_TRANSITIONS, JobFailure, JobStatus, utc_now
 from knowledgeflow.observability import JsonFormatter
-from tests.unit.conftest import ALPHA, BETA, System
+from tests.unit.conftest import ALPHA, BETA, System, make_settings
 
 BODY = {"filename": "a.txt", "content_type": "text/plain", "size_bytes": 4}
 
@@ -218,6 +219,28 @@ class TestOperations:
         assert response.status_code == 500
         assert "database" not in response.text
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            EndpointConnectionError(endpoint_url="http://db"),
+            ClientError({"Error": {"Code": "ThrottlingException"}}, "Query"),
+            ClientError(
+                {"Error": {"Code": "X"}, "ResponseMetadata": {"HTTPStatusCode": 500}},  # type: ignore[typeddict-item]
+                "Query",
+            ),
+        ],
+    )
+    def test_an_outage_tells_the_client_to_try_again(
+        self, system: System, monkeypatch: pytest.MonkeyPatch, error: Exception
+    ) -> None:
+        def fail(*_: object, **__: object) -> None:
+            raise error
+
+        monkeypatch.setattr(system.repository, "list_jobs", fail)
+        response = system.api.get("/v1/jobs", headers=system.headers())
+        assert (response.status_code, response.json()["code"]) == (503, "TEMPORARILY_UNAVAILABLE")
+        assert response.headers["Retry-After"] == "5"
+
     def test_logs_contain_no_document_content_or_filenames(
         self, make_system: Callable[..., System], caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -251,11 +274,11 @@ class TestSettings:
 
     def test_aws_environment_refuses_endpoint_overrides(self) -> None:
         with pytest.raises(ValidationError, match="only permitted in the local"):
-            Settings(environment=Environment.AWS, s3_endpoint_url="http://evil.test")
+            make_settings(s3_endpoint_url="http://evil.test")
 
     def test_lease_must_outlive_the_processing_deadline(self) -> None:
-        with pytest.raises(ValidationError, match="deadline < lease"):
-            Settings(environment=Environment.AWS, lease_seconds=60)
+        with pytest.raises(ValidationError, match="timeout < lease"):
+            make_settings(lease_seconds=60)
 
 
 def test_terminal_states_cannot_return_to_processing() -> None:

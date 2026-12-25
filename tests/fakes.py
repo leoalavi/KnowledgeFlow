@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID
 
 from knowledgeflow.domain.models import Job, JobFailure, JobStatus, sources_of
-from knowledgeflow.ports import IdempotencyRecord, JobPage, UploadTarget
+from knowledgeflow.ports import Allowance, IdempotencyRecord, JobPage, UploadTarget
 
 
 class FakeRepository:
@@ -163,14 +163,34 @@ class FakeStore:
     def check(self) -> None: ...
 
 
+class FakeRateLimiter:
+    def __init__(self) -> None:
+        self.hits: dict[tuple[str, str, int], int] = {}
+
+    def hit(
+        self, client_id: str, name: str, *, limit: int, window_seconds: int, now: datetime
+    ) -> Allowance:
+        window = int(now.timestamp()) // window_seconds
+        used = self.hits.get((client_id, name, window), 0)
+        if used >= limit:
+            return Allowance(allowed=False, retry_after=1)
+        self.hits[client_id, name, window] = used + 1
+        return Allowance(allowed=True)
+
+
 class FakeQueue:
     def __init__(self) -> None:
+        self.deferred: list[tuple[str, int]] = []
         self.sent: list[tuple[str, UUID, str]] = []
         self.unavailable = False
 
     def send_retry(self, client_id: str, job_id: UUID, correlation_id: str) -> None:
         self.check()
         self.sent.append((client_id, job_id, correlation_id))
+
+    def defer(self, receipt_handle: str, seconds: int) -> None:
+        self.check()
+        self.deferred.append((receipt_handle, seconds))
 
     def check(self) -> None:
         if self.unavailable:

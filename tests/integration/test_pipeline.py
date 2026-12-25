@@ -1,5 +1,3 @@
-import base64
-import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -11,7 +9,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from knowledgeflow.adapters.clients import s3_client, sqs_client
-from knowledgeflow.bootstrap import build_repository, build_store
+from knowledgeflow.bootstrap import (
+    build_queue,
+    build_rate_limiter,
+    build_repository,
+    build_store,
+)
 from knowledgeflow.config import Settings
 from knowledgeflow.domain.errors import FailureCode
 from knowledgeflow.domain.keys import upload_key
@@ -23,7 +26,9 @@ from knowledgeflow.domain.models import (
     JobStatus,
     utc_now,
 )
-from knowledgeflow.worker.poller import Poller
+from knowledgeflow.local.poller import Poller
+from knowledgeflow.ops.dead_letters import DeadLetterQueue, Verdict
+from knowledgeflow.services.jobs import JobService
 from tests.documents import pdf
 from tests.integration.conftest import KEYS
 
@@ -45,8 +50,18 @@ def upload(created: dict[str, Any], data: bytes) -> None:
     httpx2.post(form["url"], data=form["fields"], files={"file": data}).raise_for_status()
 
 
+def finish(api: TestClient, poller: Poller, job_id: str, status: str = "COMPLETED") -> Any:
+    """Poll until the job reaches ``status``. Events arrive a moment after the upload."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        poller.poll_once(wait_seconds=1)
+        job = api.get(f"/v1/jobs/{job_id}").json()
+        if job["status"] == status:
+            return job
+    raise AssertionError(f"the job is still {job}")
+
+
 def drain(poller: Poller) -> None:
-    """Handle every waiting message. S3 also sends a test event when it is configured."""
     while poller.poll_once(wait_seconds=1):
         pass
 
@@ -85,11 +100,9 @@ def test_document_travels_through_the_whole_pipeline(
 ) -> None:
     created = create(api, data, content_type)
     upload(created, data)
-    drain(poller)
-
     job_url = f"/v1/jobs/{created['job']['job_id']}"
-    job = api.get(job_url).json()
-    assert (job["status"], job["page_count"]) == ("COMPLETED", pages)
+    job = finish(api, poller, created["job"]["job_id"])
+    assert job["page_count"] == pages
     link = api.get(f"{job_url}/result").json()
     result = httpx2.get(link["download_url"]).raise_for_status().json()
     assert result["document"]["document_id"] == job["document_id"]
@@ -101,15 +114,34 @@ def test_document_travels_through_the_whole_pipeline(
     assert set(waiting.values()) == {"0"}, "the message was not deleted"
 
 
-def test_upload_policy_restricts_key_type_size_and_lifetime(api: TestClient) -> None:
-    # The emulator does not enforce POST policies, so this checks the signed policy itself.
-    created = create(api, b"1234")
-    policy = json.loads(base64.b64decode(created["upload"]["fields"]["policy"]))
-    conditions = policy["conditions"]
-    job_id = UUID(created["job"]["job_id"])
-    assert ["content-length-range", 4, 4] in conditions
-    assert {"Content-Type": "text/plain"} in conditions
-    assert {"key": upload_key("client-alpha", job_id)} in conditions
+@pytest.mark.parametrize(
+    ("data", "changes"),
+    [
+        (b"12345", {}),
+        (b"123", {}),
+        (b"1234", {"Content-Type": "text/html"}),
+        (b"1234", {"key": "uploads/client-beta/other/source"}),
+        (b"1234", {"x-amz-signature": "0" * 64}),
+    ],
+    ids=["too large", "too small", "other type", "other key", "forged signature"],
+)
+def test_storage_refuses_uploads_that_break_the_policy(
+    api: TestClient, data: bytes, changes: dict[str, str]
+) -> None:
+    form = create(api, b"1234")["upload"]
+    response = httpx2.post(form["url"], data=form["fields"] | changes, files={"file": data})
+    assert response.status_code in {400, 403}
+
+
+def test_objects_are_not_public(api: TestClient, poller: Poller) -> None:
+    created = create(api, b"data")
+    upload(created, b"data")
+    finish(api, poller, created["job"]["job_id"])
+    signed = api.get(f"/v1/jobs/{created['job']['job_id']}/result").json()["download_url"]
+    assert httpx2.get(signed).status_code == 200
+    assert httpx2.get(signed.split("?")[0]).status_code == 403
+    form = created["upload"]
+    assert httpx2.get(f"{form['url']}/{form['fields']['key']}").status_code == 403
 
 
 def test_deleting_removes_every_object_version(
@@ -118,8 +150,8 @@ def test_deleting_removes_every_object_version(
     created = create(api, b"data")
     upload(created, b"data")
     upload(created, b"data")
-    drain(poller)
     job_id = created["job"]["job_id"]
+    finish(api, poller, job_id)
     assert api.delete(f"/v1/jobs/{job_id}").status_code == 204
     s3 = s3_client(settings)
     for bucket in (settings.documents_bucket, settings.results_bucket):
@@ -136,10 +168,96 @@ def test_processes_the_version_that_was_claimed_first(settings: Settings) -> Non
     s3.put_object(Bucket=settings.documents_bucket, Key=key, Body=b"replaced")
     assert store.read_source(key, first["VersionId"]) == b"original"
     assert store.source_size(f"{key}-missing", None) is None
-    # Drain the two notifications, so they cannot affect other tests.
-    sqs = sqs_client(settings)
-    url = sqs.get_queue_url(QueueName=settings.processing_queue)["QueueUrl"]
-    sqs.purge_queue(QueueUrl=url)
+
+
+def test_two_workers_and_duplicate_messages_process_a_job_once(
+    api: TestClient, poller: Poller, settings: Settings
+) -> None:
+    created = create(api, b"data")
+    job_id = created["job"]["job_id"]
+    upload(created, b"data")
+    queue = build_queue(settings)
+    for _ in range(6):
+        queue.send_retry("client-alpha", UUID(job_id), "integration")
+    with ThreadPoolExecutor(3) as pool:
+        for _ in range(4):
+            list(pool.map(lambda _: poller.poll_once(wait_seconds=1), range(3)))
+    finish(api, poller, job_id)
+    drain(poller)
+    job = build_repository(settings).get("client-alpha", UUID(job_id))
+    assert job is not None
+    assert (job.status, job.attempt) == (JobStatus.COMPLETED, 1)
+    results = s3_client(settings).list_objects_v2(
+        Bucket=settings.results_bucket, Prefix=f"results/client-alpha/{job_id}/"
+    )
+    assert results["KeyCount"] == 1
+
+
+def test_job_of_a_dead_worker_is_finished_by_another(
+    api: TestClient, poller: Poller, settings: Settings
+) -> None:
+    created = create(api, b"data")
+    job_id = UUID(created["job"]["job_id"])
+    upload(created, b"data")
+    now = utc_now()
+    # A worker claims the job and is never heard of again.
+    build_repository(settings).claim(
+        "client-alpha",
+        job_id,
+        lease_token="dead",
+        now=now,
+        lease_expires_at=now + timedelta(seconds=2),
+        source_version_id=None,
+    )
+    finish(api, poller, str(job_id))
+    job = build_repository(settings).get("client-alpha", job_id)
+    assert job is not None
+    assert job.attempt == 2
+
+
+def test_failed_job_reaches_the_dead_letter_queue_and_is_replayed(
+    api: TestClient, poller: Poller, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = create(api, b"data")
+    job_id = created["job"]["job_id"]
+    store = poller._processor._store
+
+    def unavailable(key: str, body: bytes) -> None:
+        raise ConnectionError("storage unavailable")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "write_result", unavailable)
+        upload(created, b"data")
+        failed = finish(api, poller, job_id, "FAILED")
+        assert failed["failure"]["retryable"]
+        drain(poller)
+        time.sleep(1.5)  # The last backoff.
+        drain(poller)
+
+    service = JobService(
+        build_repository(settings), build_store(settings), build_queue(settings), settings
+    )
+    dead_letters = DeadLetterQueue(sqs_client(settings), service, settings)
+    letters = [
+        x for x in dead_letters.read(20) if str(job_id) in {str(r.job_id) for r in x.requests}
+    ]
+    assert len(letters) == 1
+    assert dead_letters.replay(letters[0]) is Verdict.REPLAYED
+    finish(api, poller, job_id)
+
+
+def test_rate_limit_holds_under_concurrency(settings: Settings) -> None:
+    limiter = build_rate_limiter(settings)
+    now = utc_now()
+    client = f"client-{uuid4().hex[:8]}"
+
+    def hit(_: int) -> bool:
+        return limiter.hit(client, "requests", limit=10, window_seconds=60, now=now).allowed
+
+    with ThreadPoolExecutor(8) as pool:
+        assert sum(pool.map(hit, range(40))) == 10
+    later = now + timedelta(seconds=60)
+    assert limiter.hit(client, "requests", limit=10, window_seconds=60, now=later).allowed
 
 
 def test_poison_message_reaches_the_dead_letter_queue(poller: Poller, settings: Settings) -> None:

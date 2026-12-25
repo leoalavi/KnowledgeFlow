@@ -3,6 +3,7 @@
     PK               SK                 Purpose
     CLIENT#<id>      JOB#<uuid7>        Job. UUIDv7 sorts by time, so newest-first needs no index.
     CLIENT#<id>      IDEMPOTENCY#<sha>  Maps an Idempotency-Key to its job. Expires through TTL.
+    CLIENT#<id>      RATE#<name>#<start>  Request counter for one time window. Expires through TTL.
 
 The partition key comes from the authenticated client, so another client's job cannot be
 addressed at all, even with a known job identifier.
@@ -19,7 +20,7 @@ from botocore.exceptions import ClientError
 
 from knowledgeflow.config import Settings
 from knowledgeflow.domain.models import Job, JobFailure, JobStatus, format_timestamp, sources_of
-from knowledgeflow.ports import IdempotencyRecord, JobPage
+from knowledgeflow.ports import Allowance, IdempotencyRecord, JobPage
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
@@ -42,6 +43,38 @@ def _marshal(values: dict[str, Any]) -> dict[str, Any]:
 
 def _to_job(item: dict[str, Any]) -> Job:
     return Job.model_validate({name: _deserialise(value) for name, value in item.items()})
+
+
+class DynamoRateLimiter:
+    """Fixed-window counters, shared by every API instance.
+
+    A client can briefly reach twice the limit around the boundary of two windows. That is
+    acceptable for protecting capacity, and it costs a single write per request.
+    """
+
+    def __init__(self, client: DynamoDBClient, settings: Settings) -> None:
+        self._client = client
+        self._table = settings.jobs_table
+
+    def hit(
+        self, client_id: str, name: str, *, limit: int, window_seconds: int, now: datetime
+    ) -> Allowance:
+        seconds = int(now.timestamp())
+        start = seconds - seconds % window_seconds
+        end = start + window_seconds
+        try:
+            self._client.update_item(
+                TableName=self._table,
+                Key=_marshal({"PK": _pk(client_id), "SK": f"RATE#{name}#{start}"}),
+                UpdateExpression="SET entity = :entity, expires_at = :expires ADD hits :one",
+                ConditionExpression="attribute_not_exists(hits) OR hits < :limit",
+                ExpressionAttributeValues=_marshal(
+                    {":entity": "rate", ":expires": end + 3600, ":one": 1, ":limit": limit}
+                ),
+            )
+        except self._client.exceptions.ConditionalCheckFailedException:
+            return Allowance(allowed=False, retry_after=max(end - seconds, 1))
+        return Allowance(allowed=True)
 
 
 class DynamoJobRepository:

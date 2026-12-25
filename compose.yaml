@@ -1,28 +1,42 @@
-# Local environment for OrbStack. All state is in memory: `docker compose down` resets it.
+# Local environment for OrbStack. Data lives in named volumes, so it survives
+# `docker compose down`. Only `make reset` deletes it.
 name: knowledgeflow
 
 x-app: &app
   image: knowledgeflow:local
   environment: &app-environment
     KF_ENVIRONMENT: local
-    KF_AWS_REGION: ${KF_AWS_REGION:-ap-southeast-2}
+    KF_AWS_REGION: ap-southeast-2
     KF_LOG_LEVEL: ${KF_LOG_LEVEL:-INFO}
     KF_DYNAMODB_ENDPOINT_URL: http://dynamodb:8000
-    KF_S3_ENDPOINT_URL: http://aws:5000
-    # Presigned URLs are used from the host, which cannot resolve the name "aws".
-    KF_S3_PUBLIC_ENDPOINT_URL: http://localhost:${KF_PORT_AWS:-5566}
-    KF_SQS_ENDPOINT_URL: http://aws:5000
-    KF_API_KEY_HASHES: ${KF_API_KEY_HASHES:?Run "make setup" to create .env}
+    KF_S3_ENDPOINT_URL: http://s3:9000
+    # Presigned URLs are used from the host, which cannot resolve the name "s3".
+    KF_S3_PUBLIC_ENDPOINT_URL: http://localhost:${KF_PORT_S3:-5566}
+    KF_SQS_ENDPOINT_URL: http://sqs:9324
+    KF_API_KEYS: ${KF_API_KEYS:?Run "make setup" to create .env}
+    KF_REQUESTS_PER_MINUTE: ${KF_REQUESTS_PER_MINUTE:-300}
+    KF_PARSER_TIMEOUT_SECONDS: ${KF_PARSER_TIMEOUT_SECONDS:-120}
+    KF_LEASE_SECONDS: ${KF_LEASE_SECONDS:-180}
+    KF_VISIBILITY_TIMEOUT_SECONDS: ${KF_VISIBILITY_TIMEOUT_SECONDS:-240}
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
 
 services:
+  volumes: # The database and queue images run without root and cannot write to a new volume.
+    image: busybox:1.37
+    command: ["sh", "-c", "chown 1000:1000 /dynamodb && chown 999:999 /sqs"]
+    network_mode: none
+    volumes: ["dynamodb:/dynamodb", "sqs:/sqs"]
+
   dynamodb:
     image: amazon/dynamodb-local:3.3.2
-    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/data"]
     ports: ["127.0.0.1:${KF_PORT_DYNAMODB:-8000}:8000"]
+    volumes: ["dynamodb:/data"]
+    depends_on:
+      volumes: { condition: service_completed_successfully }
     healthcheck:
       # Any HTTP answer, even 400, means that the server is up.
       test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8000"]
@@ -30,18 +44,55 @@ services:
       timeout: 3s
       retries: 20
 
-  aws: # S3 and SQS emulation
-    image: motoserver/moto:5.2.7
-    ports: ["127.0.0.1:${KF_PORT_AWS:-5566}:5000"]
+  sqs:
+    image: softwaremill/elasticmq:1.7.1
+    ports: ["127.0.0.1:${KF_PORT_SQS:-9324}:9324"]
+    volumes: ["./local/elasticmq.conf:/opt/elasticmq.conf:ro", "sqs:/data"]
+    depends_on:
+      volumes: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -o /dev/null 'http://localhost:9324/?Action=ListQueues'"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  events: # Forwards S3 events to SQS. In AWS, S3 does this by itself.
+    <<: *app
+    build: .
+    command: ["python", "-m", "knowledgeflow.local.event_bridge"]
+    depends_on:
+      sqs: { condition: service_healthy }
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://localhost:5000/moto-api/')"
+        - "import urllib.request; urllib.request.urlopen('http://localhost:3020/')"
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  s3:
+    image: rustfs/rustfs:1.0.7
+    ports: ["127.0.0.1:${KF_PORT_S3:-5566}:9000"]
+    environment:
+      # Local-only values that match knowledgeflow/adapters/clients.py.
+      RUSTFS_ACCESS_KEY: knowledgeflowlocal
+      RUSTFS_SECRET_KEY: local-development-only
+      RUSTFS_REGION: ap-southeast-2
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_NOTIFY_ENABLE: "true"
+      RUSTFS_NOTIFY_WEBHOOK_ENABLE_PRIMARY: "on"
+      RUSTFS_NOTIFY_WEBHOOK_ENDPOINT_PRIMARY: http://events:3020/events
+      RUSTFS_OUTBOUND_ALLOW_ORIGINS: http://events:3020
+    volumes: ["s3:/data"]
+    depends_on:
+      events: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -o /dev/null http://localhost:9000/health"]
       interval: 2s
       timeout: 3s
-      retries: 20
+      retries: 30
 
   provision:
     <<: *app
@@ -49,10 +100,12 @@ services:
     command: ["python", "-m", "knowledgeflow.local.provision"]
     depends_on:
       dynamodb: { condition: service_healthy }
-      aws: { condition: service_healthy }
+      sqs: { condition: service_healthy }
+      s3: { condition: service_healthy }
 
   api:
     <<: *app
+    build: .
     ports: ["127.0.0.1:${KF_PORT_API:-8080}:8080"]
     depends_on:
       provision: { condition: service_completed_successfully }
@@ -68,7 +121,25 @@ services:
 
   worker:
     <<: *app
-    command: ["python", "-m", "knowledgeflow.worker.poller"]
+    build: .
+    command: ["python", "-m", "knowledgeflow.local.poller"]
+    restart: on-failure
+    mem_limit: 1536m # The parser may use 1 GiB, see KF_PARSER_MEMORY_BYTES.
     stop_grace_period: 30s
     depends_on:
       provision: { condition: service_completed_successfully }
+    healthcheck:
+      # The worker touches this file after every poll. A document can take two minutes.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, time; assert time.time() - os.path.getmtime('/tmp/worker-heartbeat') < 180"
+      interval: 5s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  dynamodb:
+  s3:
+  sqs:

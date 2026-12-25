@@ -3,6 +3,7 @@
 import json
 from collections.abc import Callable
 from datetime import timedelta
+from typing import Any
 from uuid import uuid7
 
 import pytest
@@ -10,8 +11,7 @@ import pytest
 from knowledgeflow.domain.errors import FailureCode
 from knowledgeflow.domain.keys import result_key, upload_key
 from knowledgeflow.domain.models import JobStatus, utc_now
-from knowledgeflow.services.processor import Outcome
-from knowledgeflow.worker.handler import handle_message
+from knowledgeflow.worker.handler import Delivery, handle_delivery
 from knowledgeflow.worker.messages import InvalidMessageError, ProcessingRequest, parse_message
 from tests.documents import pdf
 from tests.unit.conftest import ALPHA, System
@@ -19,7 +19,7 @@ from tests.unit.conftest import ALPHA, System
 
 def test_processes_pdf_and_publishes_result(system: System) -> None:
     job_id = system.submit(pdf("Hello", "World"), "application/pdf")
-    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.process(job_id).acknowledge
     job = system.job(job_id)
     assert (job.status, job.page_count, job.chunk_count) == (JobStatus.COMPLETED, 2, 1)
     assert job.lease_token is None
@@ -32,7 +32,7 @@ def test_duplicate_message_does_not_process_again(system: System) -> None:
     job_id = system.submit(b"text")
     system.process(job_id)
     before = system.job(job_id)
-    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.process(job_id).acknowledge
     assert system.job(job_id) == before
     assert system.store.reads == 1
 
@@ -48,7 +48,9 @@ def test_duplicate_waits_while_another_worker_holds_the_lease(system: System) ->
         lease_expires_at=now + timedelta(minutes=1),
         source_version_id="v1",
     )
-    assert system.process(job_id) is Outcome.REDELIVER
+    outcome = system.process(job_id)
+    assert not outcome.acknowledge
+    assert 55 <= outcome.retry_after <= 61, "look again just after the lease ends"
     assert system.store.reads == 0
 
 
@@ -63,7 +65,7 @@ def test_takes_over_after_a_crashed_worker(system: System) -> None:
         lease_expires_at=past + timedelta(minutes=3),
         source_version_id="v1",
     )
-    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.process(job_id).acknowledge
     assert system.job(job_id).status is JobStatus.COMPLETED
     assert system.job(job_id).attempt == 2
 
@@ -80,14 +82,47 @@ def test_worker_that_lost_its_lease_cannot_overwrite_the_result(
         job = system.job(job_id)
         expired = utc_now() - timedelta(seconds=1)
         system.repository.jobs[ALPHA, job_id] = job.model_copy(update={"lease_expires_at": expired})
-        assert system.process(job_id) is Outcome.ACKNOWLEDGE
+        assert system.process(job_id).acknowledge
         write(key, body)
 
     monkeypatch.setattr(system.store, "write_result", slow_write)
-    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.process(job_id).acknowledge
     winner = result_key(ALPHA, job_id, 2)
     assert system.job(job_id).result_key == winner
     assert list(system.store.results) == [winner]
+
+
+def test_published_result_survives_a_lost_database_answer(
+    system: System, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = system.submit(b"text")
+    complete = system.repository.complete
+
+    def answer_lost(*args: Any, **kwargs: Any) -> bool:
+        assert complete(*args, **kwargs)
+        return complete(*args, **kwargs)  # The SDK repeats the write, which now fails.
+
+    monkeypatch.setattr(system.repository, "complete", answer_lost)
+    assert system.process(job_id).acknowledge
+    job = system.job(job_id)
+    assert job.status is JobStatus.COMPLETED
+    assert job.result_key in system.store.results
+
+
+def test_result_of_a_worker_that_died_before_publishing_is_removed(system: System) -> None:
+    job_id = system.submit(b"text")
+    past = utc_now() - timedelta(minutes=10)
+    system.repository.claim(
+        ALPHA,
+        job_id,
+        lease_token="crashed",
+        now=past,
+        lease_expires_at=past,
+        source_version_id="v1",
+    )
+    system.store.results[result_key(ALPHA, job_id, 1)] = b"never published"
+    assert system.process(job_id).acknowledge
+    assert list(system.store.results) == [result_key(ALPHA, job_id, 2)]
 
 
 def test_deletion_during_processing_leaves_nothing_behind(
@@ -102,7 +137,7 @@ def test_deletion_during_processing_leaves_nothing_behind(
         write(key, body)
 
     monkeypatch.setattr(system.store, "write_result", delete_then_write)
-    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.process(job_id).acknowledge
     assert system.job(job_id).status is JobStatus.DELETED
     assert system.store.results == {}
     assert system.store.sources == {}
@@ -112,17 +147,17 @@ def test_upload_after_deletion_is_purged(system: System) -> None:
     job_id = system.submit(b"text")
     system.api.delete(f"/v1/jobs/{job_id}", headers=system.headers())
     system.store.sources[upload_key(ALPHA, job_id)] = b"late"
-    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.process(job_id).acknowledge
     assert system.store.sources == {}
 
 
 def test_transient_failure_is_released_then_succeeds(system: System) -> None:
     job_id = system.submit(b"text")
     system.store.fail_writes = True
-    assert system.process(job_id) is Outcome.REDELIVER
+    assert not system.process(job_id).acknowledge
     assert system.job(job_id).status is JobStatus.QUEUED
     system.store.fail_writes = False
-    assert system.process(job_id, receive_count=2) is Outcome.ACKNOWLEDGE
+    assert system.process(job_id, receive_count=2).acknowledge
     assert system.job(job_id).status is JobStatus.COMPLETED
 
 
@@ -130,7 +165,7 @@ def test_last_delivery_fails_the_job_and_lets_the_message_reach_the_dlq(system: 
     job_id = system.submit(b"text")
     system.store.fail_writes = True
     outcome = system.process(job_id, receive_count=system.settings.max_receive_count)
-    assert outcome is Outcome.REDELIVER
+    assert not outcome.acknowledge
     failure = system.job(job_id).failure
     assert failure is not None
     assert (failure.code, failure.retryable) == (FailureCode.PROCESSING_ERROR, True)
@@ -149,7 +184,7 @@ def test_checks_the_size_before_downloading(
 ) -> None:
     system = make_system(max_document_bytes=1_000)
     job_id = system.submit(declared, upload=uploaded)
-    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.process(job_id).acknowledge
     failure = system.job(job_id).failure
     assert failure is not None
     assert (failure.code, failure.retryable) == (code, False)
@@ -160,7 +195,24 @@ def test_database_outage_keeps_the_message(system: System) -> None:
     job_id = system.submit(b"text")
     system.repository.unavailable = True
     body = json.dumps({"type": "job.retry", "client_id": ALPHA, "job_id": str(job_id)})
-    assert handle_message(system.processor, body, 1) is Outcome.REDELIVER
+    assert not handle_delivery(system.processor, system.queue, Delivery(body, "r1", 1))
+    [(_, delay)] = system.queue.deferred
+    assert delay > 0
+
+
+def test_backoff_grows_and_is_capped(system: System) -> None:
+    for receive_count, ceiling in ((1, 10), (2, 20), (3, 40), (30, 300)):
+        delays = [system.processor.backoff(receive_count) for _ in range(50)]
+        assert all(ceiling / 2 <= delay <= ceiling for delay in delays)
+        assert len(set(delays)) > 1, "without jitter, retries would come back together"
+
+
+def test_failure_to_defer_still_keeps_the_message(system: System) -> None:
+    job_id = system.submit(b"text")
+    system.store.fail_writes = True
+    system.queue.unavailable = True
+    body = json.dumps({"type": "job.retry", "client_id": ALPHA, "job_id": str(job_id)})
+    assert not handle_delivery(system.processor, system.queue, Delivery(body, "r1", 1))
 
 
 class TestMessages:
@@ -190,7 +242,9 @@ class TestMessages:
     def test_rejects_malformed_messages(self, body: str, system: System) -> None:
         with pytest.raises(InvalidMessageError):
             parse_message(body)
-        assert handle_message(system.processor, body, 1) is Outcome.REDELIVER
+        # Redelivered at once, so that it reaches the dead-letter queue without delay.
+        assert not handle_delivery(system.processor, system.queue, Delivery(body, "r1", 1))
+        assert system.queue.deferred == [("r1", 0)]
 
     @pytest.mark.parametrize("key", ["uploads/../x/source", "other/file.pdf"])
     def test_rejects_unexpected_keys(self, key: str) -> None:

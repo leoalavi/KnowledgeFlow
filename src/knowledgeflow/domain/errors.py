@@ -47,6 +47,20 @@ class JobNotFoundError(ServiceError):
     code = "JOB_NOT_FOUND"
 
 
+class PermissionDeniedError(ServiceError):
+    status = 403
+    code = "INSUFFICIENT_SCOPE"
+
+
+class RateLimitedError(ServiceError):
+    status = 429
+    code = "RATE_LIMITED"
+
+    def __init__(self, message: str, *, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class ConflictError(ServiceError):
     status = 409
     code = "INVALID_JOB_STATE"

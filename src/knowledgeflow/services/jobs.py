@@ -16,7 +16,7 @@ from knowledgeflow.domain.errors import (
 )
 from knowledgeflow.domain.keys import result_prefix, upload_key
 from knowledgeflow.domain.models import ChunkingOptions, ContentType, Job, JobStatus, utc_now
-from knowledgeflow.observability import log_event
+from knowledgeflow.observability import log_event, log_metrics
 from knowledgeflow.ports import JobPage, JobRepository, ObjectStore, ProcessingQueue, UploadTarget
 
 logger = logging.getLogger(__name__)
@@ -88,7 +88,14 @@ class JobService:
             job, idempotency_key=idempotency_key, request_hash=fingerprint
         )
         if existing is None:
-            log_event(logger, "job_created", job_id=job.job_id, client_id=client_id)
+            log_metrics(
+                logger,
+                "job_created",
+                service="api",
+                metrics={"JobsCreated": 1},
+                job_id=job.job_id,
+                client_id=client_id,
+            )
             return CreatedJob(job, self._grant_upload(job), replayed=False)
         if existing.request_hash != fingerprint:
             raise IdempotencyConflictError(
@@ -133,7 +140,14 @@ class JobService:
         # The database and the queue cannot be updated atomically. If sending fails, the job
         # stays QUEUED and becomes eligible for a retry again after ``stale_queued_seconds``.
         self._queue.send_retry(client_id, job_id, job.correlation_id)
-        log_event(logger, "job_retry_requested", job_id=job_id, client_id=client_id)
+        log_metrics(
+            logger,
+            "job_retry_requested",
+            service="api",
+            metrics={"JobRetries": 1},
+            job_id=job_id,
+            client_id=client_id,
+        )
         return requeued
 
     def delete(self, client_id: str, job_id: UUID) -> None:
@@ -151,6 +165,8 @@ class JobService:
         log_event(logger, "job_deleted", job_id=job_id, client_id=client_id)
 
     def _can_retry(self, job: Job, now: datetime) -> bool:
+        if job.attempt >= self._settings.max_attempts:
+            return False
         match job.status:
             case JobStatus.FAILED:
                 return job.failure is not None and job.failure.retryable

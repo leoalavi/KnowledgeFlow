@@ -12,9 +12,15 @@ CONTRACTS = Path(__file__).parent.parent / "docs" / "contracts"
 
 
 def contracts() -> dict[str, dict[str, Any]]:
-    settings = Settings(environment=Environment.AWS)
+    nowhere = "http://unused.invalid"
+    settings = Settings(
+        environment=Environment.LOCAL,
+        dynamodb_endpoint_url=nowhere,
+        s3_endpoint_url=nowhere,
+        sqs_endpoint_url=nowhere,
+    )
     unused = cast(Any, None)  # Building the schema touches no external service.
-    app = create_app(settings, unused, unused, unused)
+    app = create_app(settings, unused, unused, unused, unused)
     return {
         "result.v1.schema.json": ProcessingResult.model_json_schema(mode="serialization"),
         "openapi.json": app.openapi(),

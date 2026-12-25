@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING, Any
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError, HTTPClientError
+from botocore.exceptions import ConnectionError as BotoConnectionError
 
 from knowledgeflow.config import Environment, Settings
 
@@ -11,6 +13,11 @@ if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
     from mypy_boto3_s3 import S3Client
     from mypy_boto3_sqs import SQSClient
+
+
+# Fixed credentials of the local emulators (see compose.yaml). They are worthless elsewhere.
+LOCAL_ACCESS_KEY = "knowledgeflowlocal"  # DynamoDB Local accepts only letters and digits.
+LOCAL_SECRET_KEY = "local-development-only"  # noqa: S105
 
 
 def _options(settings: Settings, endpoint_url: str | None) -> dict[str, Any]:
@@ -27,7 +34,10 @@ def _options(settings: Settings, endpoint_url: str | None) -> dict[str, Any]:
     }
     if settings.environment is Environment.LOCAL:
         # Explicit dummy credentials stop boto3 from ever reading a real AWS profile.
-        options |= {"aws_access_key_id": "local", "aws_secret_access_key": "local"}
+        options |= {
+            "aws_access_key_id": LOCAL_ACCESS_KEY,
+            "aws_secret_access_key": LOCAL_SECRET_KEY,
+        }
     return options
 
 
@@ -44,3 +54,20 @@ def s3_client(settings: Settings, *, public: bool = False) -> S3Client:
 
 def sqs_client(settings: Settings) -> SQSClient:
     return boto3.client("sqs", **_options(settings, settings.sqs_endpoint_url))
+
+
+_THROTTLING = {
+    "ProvisionedThroughputExceededException",
+    "RequestLimitExceeded",
+    "SlowDown",
+    "Throttling",
+    "ThrottlingException",
+}
+
+
+def is_temporary(error: Exception) -> bool:
+    """Whether a dependency was unreachable or overloaded, so that a later attempt may succeed."""
+    if isinstance(error, ClientError):
+        status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+        return status >= 500 or error.response["Error"]["Code"] in _THROTTLING  # noqa: PLR2004
+    return isinstance(error, HTTPClientError | BotoConnectionError)

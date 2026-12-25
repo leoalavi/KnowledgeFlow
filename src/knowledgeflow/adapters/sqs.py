@@ -29,5 +29,10 @@ class SqsProcessingQueue:
         }
         self._client.send_message(QueueUrl=self.url, MessageBody=json.dumps(body))
 
+    def defer(self, receipt_handle: str, seconds: int) -> None:
+        self._client.change_message_visibility(
+            QueueUrl=self.url, ReceiptHandle=receipt_handle, VisibilityTimeout=seconds
+        )
+
     def check(self) -> None:
         self._client.get_queue_attributes(QueueUrl=self.url, AttributeNames=["QueueArn"])

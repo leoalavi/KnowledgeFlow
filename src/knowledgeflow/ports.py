@@ -27,6 +27,19 @@ class UploadTarget:
     fields: Mapping[str, str]
 
 
+@dataclass(frozen=True)
+class Allowance:
+    allowed: bool
+    retry_after: int = 0
+
+
+class RateLimiter(Protocol):
+    def hit(
+        self, client_id: str, name: str, *, limit: int, window_seconds: int, now: datetime
+    ) -> Allowance:
+        """Count one use of ``name`` in the current window, unless the limit is reached."""
+
+
 class JobRepository(Protocol):
     """Every mutation is conditional. ``None`` or ``False`` means the condition did not hold."""
 
@@ -85,5 +98,8 @@ class ObjectStore(Protocol):
 
 class ProcessingQueue(Protocol):
     def send_retry(self, client_id: str, job_id: UUID, correlation_id: str) -> None: ...
+
+    def defer(self, receipt_handle: str, seconds: int) -> None:
+        """Make a received message visible again after ``seconds``."""
 
     def check(self) -> None: ...
