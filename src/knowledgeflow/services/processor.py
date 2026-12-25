@@ -52,11 +52,12 @@ class DocumentProcessor:
             source_version_id=version_id,
         )
         if job is None:
-            return self._handle_unclaimed(client_id, job_id)
+            return self._handle_unclaimed(client_id, job_id, version_id)
 
         token = observability.correlation_id.set(job.correlation_id)
         started = time.perf_counter()
         try:
+            self._remove_extra_upload(job, version_id)
             self._run(job, started)
             return DONE
         except DocumentError as exc:
@@ -151,8 +152,21 @@ class DocumentProcessor:
         extracted = extract(data, job.content_type, limits)
         return build_result(job, data, extracted, max_chunks=self._settings.max_chunks)
 
-    def _handle_unclaimed(self, client_id: str, job_id: UUID) -> Outcome:
+    def _remove_extra_upload(self, job: Job, version_id: str | None) -> None:
+        """An upload form can be used repeatedly until it expires, and S3 keeps every version.
+
+        Only the version of the first claim is ever read. Each upload sends its own message, so
+        removing the version of that message keeps storage at one source object per job.
+        """
+        if version_id is None or job.source_version_id in (None, version_id):
+            return
+        self._store.delete_source_version(upload_key(job.client_id, job.job_id), version_id)
+        self._log("extra_upload_removed", job, {"ExtraUploadsRemoved": 1})
+
+    def _handle_unclaimed(self, client_id: str, job_id: UUID, version_id: str | None) -> Outcome:
         job = self._repository.get(client_id, job_id)
+        if job is not None and job.status is not JobStatus.DELETED:
+            self._remove_extra_upload(job, version_id)
         if job is not None and job.status in (JobStatus.PROCESSING, JobStatus.QUEUED):
             # Another worker holds a valid lease. Keep this copy as a backup and look again just
             # after the lease ends. By then the job is finished, or its worker is dead.

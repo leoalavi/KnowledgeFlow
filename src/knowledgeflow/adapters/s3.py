@@ -50,6 +50,9 @@ class S3ObjectStore:
         with response["Body"] as body:
             return body.read()
 
+    def delete_source_version(self, key: str, version_id: str) -> None:
+        self._client.delete_object(Bucket=self._documents, Key=key, VersionId=version_id)
+
     def write_result(self, key: str, body: bytes) -> None:
         self._client.put_object(
             Bucket=self._results, Key=key, Body=body, ContentType="application/json"

@@ -61,8 +61,12 @@ class System:
         self.store.sources[upload_key(client, job_id)] = data if upload is None else upload
         return job_id
 
-    def process(self, job_id: UUID, client: str = ALPHA, receive_count: int = 1) -> Outcome:
-        return self.processor.process(client, job_id, version_id="v1", receive_count=receive_count)
+    def process(
+        self, job_id: UUID, client: str = ALPHA, receive_count: int = 1, version: str = "v1"
+    ) -> Outcome:
+        return self.processor.process(
+            client, job_id, version_id=version, receive_count=receive_count
+        )
 
     def job(self, job_id: UUID, client: str = ALPHA) -> Job:
         return self.repository.jobs[client, job_id]

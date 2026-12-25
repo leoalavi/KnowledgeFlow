@@ -151,6 +151,64 @@ def test_upload_after_deletion_is_purged(system: System) -> None:
     assert system.store.sources == {}
 
 
+def test_extra_upload_is_removed_after_completion(system: System) -> None:
+    job_id = system.submit(b"text")
+    system.process(job_id)
+    before = system.job(job_id)
+    assert system.process(job_id, version="v2").acknowledge
+    assert system.job(job_id) == before
+    assert system.store.removed_versions == [(upload_key(ALPHA, job_id), "v2")]
+
+
+def test_extra_upload_is_removed_during_processing(system: System) -> None:
+    job_id = system.submit(b"text")
+    now = utc_now()
+    system.repository.claim(
+        ALPHA,
+        job_id,
+        lease_token="other",
+        now=now,
+        lease_expires_at=now + timedelta(minutes=1),
+        source_version_id="v1",
+    )
+    assert not system.process(job_id, version="v2").acknowledge, "still a backup for the job"
+    assert system.store.removed_versions == [(upload_key(ALPHA, job_id), "v2")]
+
+
+def test_message_of_an_extra_upload_can_still_finish_the_job(system: System) -> None:
+    job_id = system.submit(b"text")
+    system.store.fail_writes = True
+    system.process(job_id)
+    system.store.fail_writes = False
+    assert system.process(job_id, version="v2").acknowledge
+    job = system.job(job_id)
+    assert (job.status, job.source_version_id) == (JobStatus.COMPLETED, "v1")
+    assert system.store.removed_versions == [(upload_key(ALPHA, job_id), "v2")]
+
+
+def test_the_processed_version_is_never_removed(system: System) -> None:
+    job_id = system.submit(b"text")
+    for _ in range(3):
+        system.process(job_id)
+    system.processor.process(ALPHA, job_id, version_id=None, receive_count=1)
+    assert system.store.removed_versions == []
+
+
+def test_failed_removal_of_an_extra_upload_is_tried_again(
+    system: System, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = system.submit(b"text")
+    system.process(job_id)
+
+    def unavailable(key: str, version_id: str) -> None:
+        raise ConnectionError("storage unavailable")
+
+    monkeypatch.setattr(system.store, "delete_source_version", unavailable)
+    body = TestMessages()._event(upload_key(ALPHA, job_id))
+    assert not handle_delivery(system.processor, system.queue, Delivery(body, "receipt", 1))
+    assert system.job(job_id).status is JobStatus.COMPLETED
+
+
 def test_transient_failure_is_released_then_succeeds(system: System) -> None:
     job_id = system.submit(b"text")
     system.store.fail_writes = True

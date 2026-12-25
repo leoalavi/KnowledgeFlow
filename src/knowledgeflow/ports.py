@@ -85,6 +85,9 @@ class ObjectStore(Protocol):
 
     def read_source(self, key: str, version_id: str | None) -> bytes: ...
 
+    def delete_source_version(self, key: str, version_id: str) -> None:
+        """Permanently remove one version. Removing it again must not fail."""
+
     def write_result(self, key: str, body: bytes) -> None: ...
 
     def delete_result(self, key: str) -> None: ...

@@ -131,6 +131,7 @@ class FakeStore:
     def __init__(self) -> None:
         self.sources: dict[str, bytes] = {}
         self.results: dict[str, bytes] = {}
+        self.removed_versions: list[tuple[str, str]] = []
         self.reads = 0
         self.fail_writes = False
 
@@ -143,6 +144,9 @@ class FakeStore:
     def read_source(self, key: str, version_id: str | None) -> bytes:
         self.reads += 1
         return self.sources[key]
+
+    def delete_source_version(self, key: str, version_id: str) -> None:
+        self.removed_versions.append((key, version_id))
 
     def write_result(self, key: str, body: bytes) -> None:
         if self.fail_writes:

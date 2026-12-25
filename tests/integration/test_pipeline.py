@@ -160,6 +160,34 @@ def test_deleting_removes_every_object_version(
         assert not [entry for entry in found if job_id in entry["Key"]]
 
 
+def test_reusing_an_upload_form_does_not_accumulate_storage(
+    api: TestClient, poller: Poller, settings: Settings
+) -> None:
+    created = create(api, b"data")
+    job_id = created["job"]["job_id"]
+    for _ in range(4):  # Before processing.
+        upload(created, b"data")
+    finish(api, poller, job_id)
+    for _ in range(4):  # After completion.
+        upload(created, b"evil")
+    s3 = s3_client(settings)
+    key = upload_key("client-alpha", UUID(job_id))
+
+    def versions() -> list[str]:
+        found = s3.list_object_versions(Bucket=settings.documents_bucket, Prefix=key)
+        assert not found.get("DeleteMarkers")
+        return [entry["VersionId"] for entry in found.get("Versions", [])]
+
+    deadline = time.monotonic() + 30
+    while len(versions()) > 1 and time.monotonic() < deadline:
+        poller.poll_once(wait_seconds=1)
+    job = build_repository(settings).get("client-alpha", UUID(job_id))
+    assert job is not None
+    assert (job.status, job.attempt) == (JobStatus.COMPLETED, 1)
+    assert versions() == [job.source_version_id]
+    assert build_store(settings).read_source(key, job.source_version_id) == b"data"
+
+
 def test_processes_the_version_that_was_claimed_first(settings: Settings) -> None:
     store = build_store(settings)
     s3 = s3_client(settings)
