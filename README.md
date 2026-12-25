@@ -1,4 +1,4 @@
-# KnowledgeFlow
+# KnowledgeFlow – Cloud-Native Document Processing Platform
 
 [![CI](https://github.com/leoalavi/KnowledgeFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/leoalavi/KnowledgeFlow/actions/workflows/ci.yml)
 
