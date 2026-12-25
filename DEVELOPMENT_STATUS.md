@@ -51,7 +51,7 @@ Run on 25 December 2026, macOS on Apple silicon, OrbStack.
 | Both Lambda handlers in the AWS Python 3.14 image, run locally | documents processed, only the malformed message returned to the queue |
 | Hostile PDFs sent to the parser once by hand: compressed 1 GB stream, 3 million operators, deep nesting, page loop | each ended within 2 seconds, without harm to the caller |
 
-The steps of the CI quality job were run in the Linux container. The workflow itself has not run on GitHub with these changes, because they have not been pushed.
+The CI workflow passed on GitHub for commit `ca7f597` on 25 December 2026: 139 unit tests, 22 integration tests, lint, strict types, the dependency audit and the end-to-end demo.
 
 ## Not verified
 
