@@ -1,0 +1,198 @@
+"""Behaviour of the worker under duplicates, crashes and races."""
+
+import json
+from collections.abc import Callable
+from datetime import timedelta
+from uuid import uuid7
+
+import pytest
+
+from knowledgeflow.domain.errors import FailureCode
+from knowledgeflow.domain.keys import result_key, upload_key
+from knowledgeflow.domain.models import JobStatus, utc_now
+from knowledgeflow.services.processor import Outcome
+from knowledgeflow.worker.handler import handle_message
+from knowledgeflow.worker.messages import InvalidMessageError, ProcessingRequest, parse_message
+from tests.documents import pdf
+from tests.unit.conftest import ALPHA, System
+
+
+def test_processes_pdf_and_publishes_result(system: System) -> None:
+    job_id = system.submit(pdf("Hello", "World"), "application/pdf")
+    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    job = system.job(job_id)
+    assert (job.status, job.page_count, job.chunk_count) == (JobStatus.COMPLETED, 2, 1)
+    assert job.lease_token is None
+    result = json.loads(system.store.results[job.result_key or ""])
+    assert result["schema_version"] == "1.0"
+    assert result["document"]["document_id"] == str(job.document_id)
+
+
+def test_duplicate_message_does_not_process_again(system: System) -> None:
+    job_id = system.submit(b"text")
+    system.process(job_id)
+    before = system.job(job_id)
+    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.job(job_id) == before
+    assert system.store.reads == 1
+
+
+def test_duplicate_waits_while_another_worker_holds_the_lease(system: System) -> None:
+    job_id = system.submit(b"text")
+    now = utc_now()
+    system.repository.claim(
+        ALPHA,
+        job_id,
+        lease_token="other",
+        now=now,
+        lease_expires_at=now + timedelta(minutes=1),
+        source_version_id="v1",
+    )
+    assert system.process(job_id) is Outcome.REDELIVER
+    assert system.store.reads == 0
+
+
+def test_takes_over_after_a_crashed_worker(system: System) -> None:
+    job_id = system.submit(b"text")
+    past = utc_now() - timedelta(minutes=10)
+    system.repository.claim(
+        ALPHA,
+        job_id,
+        lease_token="crashed",
+        now=past,
+        lease_expires_at=past + timedelta(minutes=3),
+        source_version_id="v1",
+    )
+    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.job(job_id).status is JobStatus.COMPLETED
+    assert system.job(job_id).attempt == 2
+
+
+def test_worker_that_lost_its_lease_cannot_overwrite_the_result(
+    system: System, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = system.submit(b"text")
+    write = system.store.write_result
+
+    def slow_write(key: str, body: bytes) -> None:
+        # While this worker is stalled, its lease expires and a second worker finishes the job.
+        monkeypatch.setattr(system.store, "write_result", write)
+        job = system.job(job_id)
+        expired = utc_now() - timedelta(seconds=1)
+        system.repository.jobs[ALPHA, job_id] = job.model_copy(update={"lease_expires_at": expired})
+        assert system.process(job_id) is Outcome.ACKNOWLEDGE
+        write(key, body)
+
+    monkeypatch.setattr(system.store, "write_result", slow_write)
+    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    winner = result_key(ALPHA, job_id, 2)
+    assert system.job(job_id).result_key == winner
+    assert list(system.store.results) == [winner]
+
+
+def test_deletion_during_processing_leaves_nothing_behind(
+    system: System, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = system.submit(b"text")
+    write = system.store.write_result
+
+    def delete_then_write(key: str, body: bytes) -> None:
+        deleted = system.api.delete(f"/v1/jobs/{job_id}", headers=system.headers())
+        assert deleted.status_code == 204
+        write(key, body)
+
+    monkeypatch.setattr(system.store, "write_result", delete_then_write)
+    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.job(job_id).status is JobStatus.DELETED
+    assert system.store.results == {}
+    assert system.store.sources == {}
+
+
+def test_upload_after_deletion_is_purged(system: System) -> None:
+    job_id = system.submit(b"text")
+    system.api.delete(f"/v1/jobs/{job_id}", headers=system.headers())
+    system.store.sources[upload_key(ALPHA, job_id)] = b"late"
+    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    assert system.store.sources == {}
+
+
+def test_transient_failure_is_released_then_succeeds(system: System) -> None:
+    job_id = system.submit(b"text")
+    system.store.fail_writes = True
+    assert system.process(job_id) is Outcome.REDELIVER
+    assert system.job(job_id).status is JobStatus.QUEUED
+    system.store.fail_writes = False
+    assert system.process(job_id, receive_count=2) is Outcome.ACKNOWLEDGE
+    assert system.job(job_id).status is JobStatus.COMPLETED
+
+
+def test_last_delivery_fails_the_job_and_lets_the_message_reach_the_dlq(system: System) -> None:
+    job_id = system.submit(b"text")
+    system.store.fail_writes = True
+    outcome = system.process(job_id, receive_count=system.settings.max_receive_count)
+    assert outcome is Outcome.REDELIVER
+    failure = system.job(job_id).failure
+    assert failure is not None
+    assert (failure.code, failure.retryable) == (FailureCode.PROCESSING_ERROR, True)
+
+
+@pytest.mark.parametrize(
+    ("declared", "uploaded", "code"),
+    [
+        (b"text", b"longer than declared", FailureCode.SIZE_MISMATCH),
+        (b"text", b"", FailureCode.EMPTY_DOCUMENT),
+        (b"text", b"x" * 2_000, FailureCode.FILE_TOO_LARGE),
+    ],
+)
+def test_checks_the_size_before_downloading(
+    make_system: Callable[..., System], declared: bytes, uploaded: bytes, code: FailureCode
+) -> None:
+    system = make_system(max_document_bytes=1_000)
+    job_id = system.submit(declared, upload=uploaded)
+    assert system.process(job_id) is Outcome.ACKNOWLEDGE
+    failure = system.job(job_id).failure
+    assert failure is not None
+    assert (failure.code, failure.retryable) == (code, False)
+    assert system.store.reads == 0
+
+
+def test_database_outage_keeps_the_message(system: System) -> None:
+    job_id = system.submit(b"text")
+    system.repository.unavailable = True
+    body = json.dumps({"type": "job.retry", "client_id": ALPHA, "job_id": str(job_id)})
+    assert handle_message(system.processor, body, 1) is Outcome.REDELIVER
+
+
+class TestMessages:
+    def _event(self, key: str, name: str = "ObjectCreated:Post") -> str:
+        s3 = {"object": {"key": key, "versionId": "v7"}}
+        return json.dumps({"Records": [{"eventName": name, "s3": s3}]})
+
+    def test_parses_s3_event(self) -> None:
+        job_id = uuid7()
+        assert parse_message(self._event(upload_key(ALPHA, job_id))) == [
+            ProcessingRequest(ALPHA, job_id, "v7")
+        ]
+
+    def test_ignores_the_s3_test_event(self) -> None:
+        assert parse_message('{"Event": "s3:TestEvent"}') == []
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "not json",
+            "[]",
+            "{}",
+            '{"type": "job.retry"}',
+            '{"type": "job.retry", "client_id": "client-alpha", "job_id": "nope"}',
+        ],
+    )
+    def test_rejects_malformed_messages(self, body: str, system: System) -> None:
+        with pytest.raises(InvalidMessageError):
+            parse_message(body)
+        assert handle_message(system.processor, body, 1) is Outcome.REDELIVER
+
+    @pytest.mark.parametrize("key", ["uploads/../x/source", "other/file.pdf"])
+    def test_rejects_unexpected_keys(self, key: str) -> None:
+        with pytest.raises(InvalidMessageError):
+            parse_message(self._event(key))
